@@ -5,9 +5,10 @@ require_once("config/config.php");
 $disk = "/dev/td0";
 if(isset($_GET["disk"]))$disk = $_GET["disk"];
 
+//Get tDisk sector information
 $ret = 0;
 $out = array();
-$max_sectors = exec($GLOBALS["SETTINGS"]["frontend"] . " get_all_sector_indices $disk", $out, $ret);
+exec($GLOBALS["SETTINGS"]["frontend"] . " get_all_sector_indices $disk", $out, $ret);
 
 $sectors = array();
 $min_access = PHP_INT_MAX;
@@ -33,12 +34,22 @@ foreach($out as $var)
 		$sector[strtolower($var[0])] = intval($var[1]);
 	}
 }
-if($sector["disk"] != 0)
+
+//Get tdisk internal devices information
+$devices = array();
+$devices_count = exec($GLOBALS["SETTINGS"]["frontend"] . " get_internal_devices_count $disk", $out, $ret);
+for($i = 0; $i < $devices_count; $i++)
 {
-	if($sector["access_count"] < $min_access)$min_access = $sector["access_count"];
-	if($sector["access_count"] > $max_access)$max_access = $sector["access_count"];
+	$out = array();
+	exec($GLOBALS["SETTINGS"]["frontend"] . " get_device_info $disk " . ($i+1), $out, $ret);
+	$device = array();
+	foreach($out as $var)
+	{
+		$var = explode(":", $var, 2);
+		$device[strtolower($var[0])] = intval($var[1]);
+	}
+	$devices[] = $device;
 }
-$sectors[] = $sector;
 
 ?>
 
@@ -58,6 +69,13 @@ $sectors[] = $sector;
 			display: inline-block;
 			width: 14px;
 			height: 14px;
+		}
+		.internal_device {
+			display: inline-block;
+			margin-right: 20px;
+		}
+		.internal_device th {
+			text-align: left;
 		}
 		</style>
 	</head>
@@ -114,6 +132,23 @@ $sectors[] = $sector;
 		foreach($colors as $disk => $color)
 		{
 			echo "<p><div class=\"legend-color\" style=\"background-color: rgb(" . $color["r"] . "," . $color["g"] . "," . $color["b"] . ")\"></div>$disk</p>";
+		}
+		?>
+
+		<h2>Internal devices</h2>
+		<?php
+		foreach($devices as $device)
+		{
+			$color = $colors["Disk ".($device["disk"])];
+			echo "<table class=\"internal_device\" style=\"border: 10px solid rgb(" . $color["r"] . "," . $color["g"] . "," . $color["b"] . ")\">";
+			foreach($device as $key => $value)
+			{
+				if(substr($key, 0, 3) == "mod")continue;
+				$key = str_replace("_", " ", $key);
+				$key[0] = strtoupper($key[0]);
+				echo "<tr><th>$key</th><td>$value</td></tr>";
+			}
+			echo "</table>";
 		}
 		?>
 	</body>

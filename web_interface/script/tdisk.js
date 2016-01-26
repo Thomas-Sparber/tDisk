@@ -86,6 +86,12 @@ var TDisk = React.createClass({
 				disk: this.props.name[0]
 			}
 			break;
+		case "ordered_access_count":
+			request = "get_tdisk_sectors";
+			data.get = {
+				disk: this.props.name[0]
+			}
+			break;
 		case "disk_distribution":
 			request = "get_tdisk_sectors";
 			data.get = {
@@ -135,6 +141,33 @@ var TDisk = React.createClass({
 		});
 	},
 
+	drawOrderedAccessCount: function(){
+		var canvas = this.refs["canvas"];
+		var ctx = canvas.getContext("2d");
+		var w = canvas.scrollWidth;
+		var h = canvas.scrollHeight;
+		var sectors_count = this.state.sectors.length;
+		var min_access = this.state.min_access;
+		var max_access = this.state.max_access;
+
+		this.state.sectors.forEach(function(sector){
+			var color = (sector.disk == 0) ? {
+				r: 128,
+				g: 128,
+				b:128
+			} : {
+				r: Math.floor((sector.access_count-min_access) * 255 / (max_access-min_access)),
+				g: 0,
+				b: 0
+			};
+
+			ctx.fillStyle = "rgb("+color.r+", "+color.g+", "+color.b+")";
+			var rect_x = sector.access_sorted*w/sectors_count;
+			var rect_w = Math.ceil(w/sectors_count);
+			ctx.fillRect(rect_x, 0, rect_w, h);
+		});
+	},
+
 	drawDiskDistribution: function(){
 		var canvas = this.refs["canvas"];
 		var ctx = canvas.getContext("2d");
@@ -173,12 +206,17 @@ var TDisk = React.createClass({
 			break;
 		case "access_count":
 			component = (
-				<canvas ref="canvas" width="600" height="40" />
+				<canvas ref="canvas" width="1000" height="50" />
+			);
+			break;
+		case "ordered_access_count":
+			component = (
+				<canvas ref="canvas" width="1000" height="50" />
 			);
 			break;
 		case "disk_distribution":
 			component = (
-				<canvas ref="canvas" width="600" height="40" />
+				<canvas ref="canvas" width="1000" height="50" />
 			);
 			break;
 		}
@@ -190,6 +228,9 @@ var TDisk = React.createClass({
 		{
 		case "access_count":
 			this.drawAccessCount();
+			break;
+		case "ordered_access_count":
+			this.drawOrderedAccessCount();
 			break;
 		case "disk_distribution":
 			this.drawDiskDistribution();
@@ -228,6 +269,12 @@ var TDiskLegend = React.createClass({
 				disk: this.props.name[0]
 			}
 			break;
+		case "ordered_access_count":
+			request = "get_tdisk_sectors";
+			data.get = {
+				disk: this.props.name[0]
+			}
+			break;
 		case "disk_distribution":
 			request = "get_tdisk_sectors";
 			data.get = {
@@ -255,6 +302,16 @@ var TDiskLegend = React.createClass({
 		switch(this.props.type)
 		{
 		case "access_count":
+			var style1 = { backgroundColor: "#000000" };
+			var style2 = { backgroundColor: "#FF0000" };
+			component = (
+				<div>
+					<TDiskLegendEntry color={{ r:   0, g: 0, b: 0}} text={this.state.min_access} />
+					<TDiskLegendEntry color={{ r: 255, g: 0, b: 0}} text={this.state.max_access} />
+				</div>
+			);
+			break;
+		case "ordered_access_count":
 			var style1 = { backgroundColor: "#000000" };
 			var style2 = { backgroundColor: "#FF0000" };
 			component = (
@@ -426,6 +483,9 @@ var TDiskDetails = React.createClass({
 				<h3>Disk access count</h3>
 				<TDisk name={this.props.disk} type="access_count" />
 				<TDiskLegend name={this.props.disk} type="access_count" />
+				<h3>Ordered disk access count</h3>
+				<TDisk name={this.props.disk} type="ordered_access_count" />
+				<TDiskLegend name={this.props.disk} type="ordered_access_count" />
 				<h3>Sector distribution</h3>
 				<TDisk name={this.props.disk} type="disk_distribution" />
 				<TDiskLegend name={this.props.disk} type="disk_distribution" />

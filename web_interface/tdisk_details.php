@@ -46,7 +46,7 @@ for($i = 0; $i < $devices_count; $i++)
 	foreach($out as $var)
 	{
 		$var = explode(":", $var, 2);
-		$device[strtolower($var[0])] = intval($var[1]);
+		$device[strtolower($var[0])] = trim($var[1]);
 	}
 	$devices[] = $device;
 }

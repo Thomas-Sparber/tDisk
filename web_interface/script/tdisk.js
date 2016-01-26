@@ -123,7 +123,8 @@ var TDisk = React.createClass({
 		var min_access = this.state.min_access;
 		var max_access = this.state.max_access;
 
-		this.state.sectors.forEach(function(sector){
+		for(var i = this.state.sectors.length-1; i >= 0; i--){
+			var sector = this.state.sectors[i];
 			var color = (sector.disk == 0) ? {
 				r: 128,
 				g: 128,
@@ -136,9 +137,9 @@ var TDisk = React.createClass({
 
 			ctx.fillStyle = "rgb("+color.r+", "+color.g+", "+color.b+")";
 			var rect_x = sector.logical_sector*w/sectors_count;
-			var rect_w = Math.ceil(w/sectors_count);
+			var rect_w = Math.ceil(w/sectors_count) + 1;
 			ctx.fillRect(rect_x, 0, rect_w, h);
-		});
+		}
 	},
 
 	drawOrderedAccessCount: function(){
@@ -149,8 +150,10 @@ var TDisk = React.createClass({
 		var sectors_count = this.state.sectors.length;
 		var min_access = this.state.min_access;
 		var max_access = this.state.max_access;
+		ctx.lineWidth = 2;
 
-		this.state.sectors.forEach(function(sector){
+		for(var i = this.state.sectors.length-1; i >= 0; i--){
+			var sector = this.state.sectors[i];
 			var color = (sector.disk == 0) ? {
 				r: 128,
 				g: 128,
@@ -163,9 +166,9 @@ var TDisk = React.createClass({
 
 			ctx.fillStyle = "rgb("+color.r+", "+color.g+", "+color.b+")";
 			var rect_x = sector.access_sorted*w/sectors_count;
-			var rect_w = Math.ceil(w/sectors_count);
+			var rect_w = Math.ceil(w/sectors_count) + 1;
 			ctx.fillRect(rect_x, 0, rect_w, h);
-		});
+		}
 	},
 
 	drawDiskDistribution: function(){
@@ -190,7 +193,7 @@ var TDisk = React.createClass({
 
 			ctx.fillStyle = "rgb("+color.r+", "+color.g+", "+color.b+")";
 			var rect_x = sector.logical_sector*w/sectors_count;
-			var rect_w = Math.ceil(w/sectors_count);
+			var rect_w = Math.ceil(w/sectors_count) + 1;
 			ctx.fillRect(rect_x, 0, rect_w, h);
 		});
 	},

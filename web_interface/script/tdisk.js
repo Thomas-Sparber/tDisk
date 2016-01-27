@@ -83,19 +83,19 @@ var TDisk = React.createClass({
 		case "access_count":
 			request = "get_tdisk_sectors";
 			data.get = {
-				disk: this.props.name[0]
+				disk: this.props.name
 			}
 			break;
 		case "ordered_access_count":
 			request = "get_tdisk_sectors";
 			data.get = {
-				disk: this.props.name[0]
+				disk: this.props.name
 			}
 			break;
 		case "disk_distribution":
 			request = "get_tdisk_sectors";
 			data.get = {
-				disk: this.props.name[0]
+				disk: this.props.name
 			}
 			break;
 		}
@@ -269,19 +269,19 @@ var TDiskLegend = React.createClass({
 		case "access_count":
 			request = "get_tdisk_sectors";
 			data.get = {
-				disk: this.props.name[0]
+				disk: this.props.name
 			}
 			break;
 		case "ordered_access_count":
 			request = "get_tdisk_sectors";
 			data.get = {
-				disk: this.props.name[0]
+				disk: this.props.name
 			}
 			break;
 		case "disk_distribution":
 			request = "get_tdisk_sectors";
 			data.get = {
-				disk: this.props.name[0]
+				disk: this.props.name
 			}
 			break;
 		}
@@ -366,9 +366,15 @@ var TDiskList = React.createClass({
 	},
 
 	render: function(){
+		var disks = [];
+		this.state.disks.forEach(function(disk){
+			disks.push(
+				<TDisk key={disk} name={disk} type="menu" onClick={this.diskSelected} />
+			);
+		}.bind(this));
 		return (
 			<div>
-				<TDisk name={this.state.disks} type="menu" onClick={this.diskSelected} />
+				{disks}
 			</div>
 		);
 	}
@@ -402,7 +408,7 @@ var TDiskAllDeviceStatistics = React.createClass({
 	},
 
 	componentDidMount: function(){
-		$.get("backend.php?request=get_tdisk_device_information", { disk: this.props.disk[0] }, function(result) {
+		$.get("backend.php?request=get_tdisk_device_information", { disk: this.props.disk }, function(result) {
 			if(this.isMounted()){
 				this.setState({
 					disks: result

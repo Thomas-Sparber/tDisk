@@ -30,5 +30,3 @@
 <div id="container">
 
 </div>
-
-Hallo

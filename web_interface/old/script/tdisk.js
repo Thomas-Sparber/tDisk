@@ -165,7 +165,7 @@ var TDisk = React.createClass({
 			};
 
 			ctx.fillStyle = "rgb("+color.r+", "+color.g+", "+color.b+")";
-			var rect_x = sector.access_sorted*w/sectors_count;
+			var rect_x = sector.access_sorted_index*w/sectors_count;
 			var rect_w = Math.ceil(w/sectors_count) + 1;
 			ctx.fillRect(rect_x, 0, rect_w, h);
 		}

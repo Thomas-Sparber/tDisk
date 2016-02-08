@@ -60,6 +60,7 @@ function get_tdisk_sectors($disk)
 	{
 		if(trim($var) == "")
 		{
+			if(!isset($sector["disk"]))continue;
 			if($sector["disk"] != 0)
 			{
 				if($sector["access_count"] < $min_access)$min_access = $sector["access_count"];
@@ -71,8 +72,9 @@ function get_tdisk_sectors($disk)
 		}
 		else
 		{
-			$var = explode(":", $var, 2);
-			$sector[strtolower($var[0])] = intval($var[1]);
+			$var = explode("=", $var, 2);
+			if(count($var) < 2)continue;
+			$sector[strtolower(trim($var[0]))] = intval(trim($var[1]));
 		}
 	}
 
@@ -97,8 +99,9 @@ function get_tdisk_device_information($disk)
 		$device = array();
 		foreach($out as $var)
 		{
-			$var = explode(":", $var, 2);
-			$device[strtolower($var[0])] = trim($var[1]);
+			$var = explode("=", $var, 2);
+			if(count($var) < 2)continue;
+			$device[strtolower(trim($var[0]))] = trim($var[1]);
 		}
 		$devices[] = $device;
 	}
@@ -134,8 +137,8 @@ foreach($out as $var)
 	}
 	else
 	{
-		$var = explode(":", $var, 2);
-		$sector[strtolower($var[0])] = intval($var[1]);
+		$var = explode("=", $var, 2);
+		$sector[strtolower(trim($var[0]))] = intval(trim($var[1]));
 	}
 }
 
@@ -149,8 +152,9 @@ for($i = 0; $i < $devices_count; $i++)
 	$device = array();
 	foreach($out as $var)
 	{
-		$var = explode(":", $var, 2);
-		$device[strtolower($var[0])] = intval($var[1]);
+		$var = explode("=", $var, 2);
+		if(count($var) < 2)continue;
+		$device[strtolower(trim($var[0]))] = intval(trim($var[1]));
 	}
 	$devices[] = $device;
 }

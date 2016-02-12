@@ -1,0 +1,26 @@
+Landing Page
+	Link Wizard
+	Übersicht tDisks (falls vorhanden)
+	Message Bereich (Warnugnen, ausgefallene Fesplatten, Updates...)
+
+tDisks + Physische Festplatten, USB Stiks... Übersicht
+	Leistungsanzeige + Berichte
+	Detailbereich (Festplatten Performance, Festplatten verteilung, Festplatten austauschen...)
+
+Wizard
+	Später expertenmodus
+	Übersicht alle Festplatten zum hinzufügen
+	Empfohlene Konfiguration (Information kommt vom Treiber)
+	Redundanz auswählen
+	Vorerst nur Empfohlene Konfiguration möglich - Erweiterte Optionen später
+
+
+
+
+
+Nächste Schritte
+
+Plugins
+Benutzerverwaltung
+Mehrsprachig
+Wizard erweitere Funktionen

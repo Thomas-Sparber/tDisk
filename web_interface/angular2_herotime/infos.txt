@@ -1,0 +1,9 @@
+vgl auch https://angular.io/docs/ts/latest/quickstart.html
+
+@tom
+--
+anderer server? ("lite-server")
+npm start ( = typescript compiler watch modus)
+http://localhost:3000/
+--
+import {Hero} from './hero';	-> Pfad? "./" 

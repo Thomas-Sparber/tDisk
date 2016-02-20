@@ -62,7 +62,7 @@ struct FileMetadata
 			for(const Json::Value &content : r["contents"])
 				contents.emplace_back(content);
 
-		extractJsonOptional(mime_type, r, "revision");
+		extractJsonOptional(revision, r, "revision");
 	}
 
 	//A human-readable description of the file size

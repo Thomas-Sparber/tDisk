@@ -1,7 +1,7 @@
-<script src="https://code.jquery.com/jquery-2.2.0.js"></script>
-<script src="https://fb.me/react-0.14.6.js"></script>
-<script src="https://fb.me/react-dom-0.14.6.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-core/5.8.23/browser.min.js"></script>
+<script src="script/jquery-2.2.1.min.js"></script>
+<script src="script/react-0.14.6.js"></script>
+<script src="script/react-dom-0.14.6.js"></script>
+<script src="script/browser.min.js"></script>
 <script type="text/babel" src="script/tdisk.js"></script>
 <style>
 .disk {

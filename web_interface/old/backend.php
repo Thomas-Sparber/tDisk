@@ -49,7 +49,7 @@ function get_tdisk_sectors($disk)
 	//Get tDisk sector information
 	$ret = 0;
 	$out = array();
-	echo exec($GLOBALS["SETTINGS"]["frontend"] . " get_all_sector_indices /dev/$disk", $out, $ret);
+	echo exec($GLOBALS["SETTINGS"]["backend"] . " get_all_sector_indices /dev/$disk", $out, $ret);
 
 	$sectors = array();
 	$min_access = PHP_INT_MAX;
@@ -91,11 +91,11 @@ function get_tdisk_device_information($disk)
 	$ret = 0;
 	$out = array();
 	$devices = array();
-	$devices_count = exec($GLOBALS["SETTINGS"]["frontend"] . " get_internal_devices_count /dev/$disk", $out, $ret);
+	$devices_count = exec($GLOBALS["SETTINGS"]["backend"] . " get_internal_devices_count /dev/$disk", $out, $ret);
 	for($i = 0; $i < $devices_count; $i++)
 	{
 		$out = array();
-		exec($GLOBALS["SETTINGS"]["frontend"] . " get_device_info /dev/$disk " . ($i+1), $out, $ret);
+		exec($GLOBALS["SETTINGS"]["backend"] . " get_device_info /dev/$disk " . ($i+1), $out, $ret);
 		$device = array();
 		foreach($out as $var)
 		{
@@ -115,7 +115,7 @@ if(isset($_GET["disk"]))$disk = $_GET["disk"];
 //Get tDisk sector information
 $ret = 0;
 $out = array();
-exec($GLOBALS["SETTINGS"]["frontend"] . " get_all_sector_indices $disk", $out, $ret);
+exec($GLOBALS["SETTINGS"]["backend"] . " get_all_sector_indices $disk", $out, $ret);
 
 $sectors = array();
 $min_access = PHP_INT_MAX;
@@ -144,11 +144,11 @@ foreach($out as $var)
 
 //Get tdisk internal devices information
 $devices = array();
-$devices_count = exec($GLOBALS["SETTINGS"]["frontend"] . " get_internal_devices_count $disk", $out, $ret);
+$devices_count = exec($GLOBALS["SETTINGS"]["backend"] . " get_internal_devices_count $disk", $out, $ret);
 for($i = 0; $i < $devices_count; $i++)
 {
 	$out = array();
-	exec($GLOBALS["SETTINGS"]["frontend"] . " get_device_info $disk " . ($i+1), $out, $ret);
+	exec($GLOBALS["SETTINGS"]["backend"] . " get_device_info $disk " . ($i+1), $out, $ret);
 	$device = array();
 	foreach($out as $var)
 	{

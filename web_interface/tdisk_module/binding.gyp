@@ -6,15 +6,15 @@
 			"sources": [ "tdisk.cpp" ],
 
 			"include_dirs": [
-				"../../frontend/include"
+				"../../bac/include"
 			],
 
 			"link_settings": {
 				"libraries": [
-					"-ltd-frontend"
+					"-ltd-backend"
 				],
 				"library_dirs": [
-					"../../../frontend"
+					"../../../backend"
 				]
 			},
 

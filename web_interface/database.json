@@ -1,0 +1,60 @@
+[
+	{
+		"name": "Setting",
+		"columns": [
+			"name",
+			"value"
+		],
+		"defaultData": [
+			{ "name": "Test1", "value": "Test1" },
+			{ "name": "Test2", "value": "Test2" },
+			{ "name": "Test3", "value": "Test3" },
+			{ "name": "Test4", "value": "Test4" }
+		]
+	},
+
+	{
+		"name": "User",
+		"columns": [
+			"username",
+			"password"
+		],
+		"key": [ "username" ],
+		"defaultData": [
+			{ "username": "chris", "password": "test" },
+			{ "username": "tom", "password": "test" }
+		]
+	},
+
+	{
+		"name": "Usergroup",
+		"columns": [
+			"name",
+			"description"
+		],
+		"defaultData": [
+			{ "name": "Admins", "description": "Administrators" },
+			{ "name": "Users", "description": "Administrators" },
+			{ "name": "Powerusers", "description": "Administrators" }
+		]
+	},
+
+	{
+		"name": "User_Usergroup",
+		"columns": [
+			"user",
+			"usergroup"
+		],
+		"key": [ "user", "usergroup" ],
+		"relations": [
+			{ "column": "user", "table": "User", "target": "username" },
+			{ "column": "usergroup", "table": "Usergroup", "target": "name" }
+		],
+		"defaultData": [
+			{ "user": "tom", "usergroup": "Admins" },
+			{ "user": "tom", "usergroup": "Powerusers" },
+			{ "user": "tom", "usergroup": "Users" },
+			{ "user": "chris", "usergroup": "Users" }
+		]
+	}
+]

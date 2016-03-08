@@ -1,0 +1,6 @@
+{
+	"database": {
+		"driver": "sqlite",
+		"file": "database.db"
+	}
+}

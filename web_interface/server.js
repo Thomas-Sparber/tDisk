@@ -5,13 +5,34 @@ var td = require("./td-objects.js");
 
 var app = express();
 
-/*var u = new td.User("tom");
-u.load(function(){
-	console.log(u);
+var u = new td.User("tom");
+
+u.setUsergroups( [] );
+
+var wait = td.waitFor(u, function(){
+	u.addUsergroup( "Admins" );
+});
+
+wait = td.waitFor([ wait,u ], function(){
+	u.addUsergroup( "Powerusers" );
+});
+
+wait = td.waitFor([ wait,u ], function(){
+	u.addUsergroup( "Users" );
+});
+
+var loadedGroups;
+wait = td.waitFor([ wait,u ], function(){
 	u.getUsergroups(function(groups){
-		console.log(groups);
+		loadedGroups = groups;
 	});
-});*/
+});
+
+wait = td.waitFor([ wait,u ], function(){
+	console.log(loadedGroups);
+});
+
+
 
 /*var ug = new td.User_Usergroup({ user: "tom", usergroup: "Admins" });
 ug.load(function(){

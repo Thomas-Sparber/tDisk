@@ -5,6 +5,8 @@ var util = require('util');
 var config = require("./configuration.json");
 var log = require("loglevel");
 
+module.exports.waitFor = db.waitFor;
+
 var database = new db.Database(config.database);
 
 function saveLoadedObject(object){
@@ -36,8 +38,9 @@ function newTDObject(name, defaultProperty){
 		if(o instanceof Object){
 			for(var prop in o){
 				if(o[prop] instanceof Object && o[prop].table != null){
+					log.debug("Converting " + o[prop].table + " within " + name);
 					this[prop] = new module.exports[o[prop].table](o[prop]);
-				}else{
+				}else if(typeof o[prop] !== "function"){
 					this[prop] = o[prop];
 				}
 			}
@@ -49,12 +52,14 @@ function newTDObject(name, defaultProperty){
 	util.inherits(module.exports[name], db.DatabaseObject);
 
 	module.exports[name].load = function(callback, filter, relations){
-		var allObjects = [];
 		db.DatabaseObject.load(database, name, function(all){
+			var allObjects = [];
+			all.forEach(function(o){
+				log.debug("Converting " + name);
+				allObjects.push(new module.exports[name](o));
+			});
 			if(callback)callback(allObjects);
-		}, filter, function(o){
-			allObjects.push(new module.exports[name](o));
-		}, relations);
+		}, filter, null, relations);
 	}
 
 	module.exports[name].prototype.load = function(callback, relations){
@@ -62,6 +67,7 @@ function newTDObject(name, defaultProperty){
 		module.exports[name].super_.prototype.load.apply(this, [database, function(object){
 			for(var prop in object){
 				if(object[prop] instanceof Object && object[prop].table != null){
+					log.debug("Converting " + object[prop].table);
 					object[prop] = new module.exports[object[prop].table](object[prop]);
 				}
 			}
@@ -88,6 +94,7 @@ function newTDObject(name, defaultProperty){
 			var hasRelation = table.relations.find(function(element, index, array){ return element.table == name });
 			table.relations.forEach(function(relation){
 				if(relation.table == name){
+					//Relation function (get) for connection tables. e.g User -> User_Group
 					log.debug("Relation function: " + name + "." + "get" + table.name + "s");
 					module.exports[name].prototype["get" + table.name + "s"] = function(callback, filter, relations){
 						this.processing = true;
@@ -99,7 +106,93 @@ function newTDObject(name, defaultProperty){
 							if(callback != null)callback(objects);
 						}.bind(this), newFilter, relations);
 					}
+
+					//Relation function (set) for connection tables. e.g User -> User_Group
+					log.debug("Relation function: " + name + "." + "set" + table.name + "s");
+					module.exports[name].prototype["set" + table.name + "s"] = function(objects, callback){
+						this.processing = true;
+						var pending = 0;
+
+						var finished = function(){
+							pending--;
+							if(pending == 0){
+								this.processing = false;
+								if(callback != null)callback(null);
+							}
+						}
+
+						var filter = {};
+						filter[relation.column] = this[relation.target];
+						database.remove(table.name, filter, function(err){
+							pending++;
+							objects.forEach(function(object){
+								if(!(object instanceof Object) || object.table == null){
+									object = new module.exports[table.name](object);
+								}
+								object[relation.column] = this[relation.target];
+								object.save(function(err){
+									finished();
+								}.bind(this));
+							}.bind(this));
+							pending--;
+
+							if(pending == 0){
+								this.processing = false;
+								if(callback != null)callback(null);
+							}
+						}.bind(this));
+					}
+
+					//Relation function (add) for connection tables. e.g User -> User_Group
+					log.debug("Relation function: " + name + "." + "add" + table.name + "s");
+					module.exports[name].prototype["add" + table.name + "s"] = function(objects, callback){
+						this.processing = true;
+						var pending = 0;
+
+						var finished = function(){
+							pending--;
+							if(pending == 0){
+								this.processing = false;
+								if(callback != null)callback(null);
+							}
+						}
+
+						pending++;
+						objects.forEach(function(object){
+							if(!(object instanceof Object) || object.table == null){
+								object = new module.exports[table.name](object);
+							}
+							object[relation.column] = this[relation.target];
+							object.save(function(err){
+								finished();
+							}.bind(this));
+						}.bind(this));
+						pending--;
+
+						if(pending == 0){
+							this.processing = false;
+							if(callback != null)callback(null);
+						}
+					}
+
+					//Relation function (add) for connection tables. e.g User -> User_Group
+					log.debug("Relation function: " + name + "." + "add" + table.name);
+					module.exports[name].prototype["add" + table.name] = function(object, callback){
+						this.processing = true;
+
+						if(!(object instanceof Object) || object.table == null){
+							object = new module.exports[table.name](object);
+						}
+						object[relation.column] = this[relation.target];
+						object.save(function(err){
+							this.processing = false;
+							if(callback != null){
+								callback(null);
+							}
+						}.bind(this));
+					}
 				}else if(hasRelation != null){
+					//Relation function (get) for connected tables. e.g User -> Group
 					log.debug("Relation function: " + name + "." + "get" + relation.table + "s");
 					module.exports[name].prototype["get" + relation.table + "s"] = function(callback, relations){
 						this.processing = true;
@@ -111,9 +204,9 @@ function newTDObject(name, defaultProperty){
 							var pending = 0;
 							var finished = function(object){
 								pending--;
-								if(pending == 0 && callback){
+								if(pending == 0){
 									this.processing = false;
-									callback(requestedObjects)
+									if(callback != null)callback(requestedObjects)
 								}
 							}.bind(this);
 							pending++;
@@ -125,11 +218,129 @@ function newTDObject(name, defaultProperty){
 								requestedObjects.push(o);
 							});
 							pending--;
-							if(pending == 0 && callback){
+							if(pending == 0){
 								this.processing = false;
-								callback(requestedObjects)
+								if(callback != null)callback(requestedObjects)
 							}
 						}.bind(this), newFilter, false);
+					}
+
+					//Relation function (set) for connected tables. e.g User -> Group
+					log.debug("Relation function: " + name + "." + "set" + relation.table + "s");
+					module.exports[name].prototype["set" + relation.table + "s"] = function(objects, callback){
+						this.processing = true;
+						var pending = 0;
+
+						var finished = function(){
+							pending--;
+							if(pending == 0){
+								this.processing = false;
+								if(callback != null)callback(null);
+							}
+						}
+
+						var filter = {};
+						filter[hasRelation.column] = this[hasRelation.target];
+						database.remove(table.name, filter, function(err){
+							pending++;
+							objects.forEach(function(object){
+								if(!(object instanceof Object) || object.table == null){
+									object = new module.exports[relation.table](object);
+								}
+								var doSave = function(){
+									var newObject = new module.exports[table.name]();
+									newObject[hasRelation.column] = this[hasRelation.target];
+									newObject[relation.column] = object[relation.target];
+									newObject.save(function(err){
+										finished();
+									}.bind(this));
+								}.bind(this);
+								if(object[relation.target] == null){
+									object.load(function(o){
+										doSave();
+									}.bind(this), false);
+								}else{
+									doSave();
+								}
+							}.bind(this));
+							pending--;
+
+							if(pending == 0){
+								this.processing = false;
+								if(callback != null)callback(null);
+							}
+						}.bind(this));
+					}
+
+					//Relation function (add) for connected tables. e.g User -> Group
+					log.debug("Relation function: " + name + "." + "add" + relation.table + "s");
+					module.exports[name].prototype["add" + relation.table + "s"] = function(objects, callback){
+						this.processing = true;
+						var pending = 0;
+
+						var finished = function(){
+							pending--;
+							if(pending == 0){
+								this.processing = false;
+								if(callback != null)callback(null);
+							}
+						}
+
+						pending++;
+						objects.forEach(function(object){
+							if(!(object instanceof Object) || object.table == null){
+								object = new module.exports[relation.table](object);
+							}
+							var doSave = function(){
+								var newObject = new module.exports[table.name]();
+								newObject[hasRelation.column] = this[hasRelation.target];
+								newObject[relation.column] = object[relation.target];
+								newObject.save(function(err){
+									finished();
+								}.bind(this));
+							}.bind(this);
+							if(object[relation.target] == null){
+								object.load(function(o){
+									doSave();
+								}.bind(this), false);
+							}else{
+								doSave();
+							}
+						}.bind(this));
+						pending--;
+
+						if(pending == 0){
+							this.processing = false;
+							if(callback != null)callback(null);
+						}
+					}
+
+					//Relation function (add) for connected tables. e.g User -> Group
+					log.debug("Relation function: " + name + "." + "add" + relation.table);
+					module.exports[name].prototype["add" + relation.table] = function(object, callback){
+						this.processing = true;
+						
+						if(!(object instanceof Object) || object.table == null){
+							object = new module.exports[relation.table](object);
+						}
+						var doSave = function(){
+							var newObject = new module.exports[table.name]();
+							newObject[hasRelation.column] = this[hasRelation.target];
+							newObject[relation.column] = object[relation.target];
+							newObject.save(function(err){
+								this.processing = false;
+								if(callback != null){
+									callback(null);
+								}
+							}.bind(this));
+						}.bind(this);
+						if(object[relation.target] == null){
+							object.load(function(o){
+								doSave();
+							}.bind(this), false);
+						}else{
+							doSave();
+						}
 					}
 				}
 			});

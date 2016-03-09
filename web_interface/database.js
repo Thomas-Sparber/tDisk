@@ -1,6 +1,7 @@
 module.exports = {
 	Database: Database,
-	DatabaseObject: DatabaseObject
+	DatabaseObject: DatabaseObject,
+	waitFor: waitFor
 };
 
 var Definition = require("./database.json");
@@ -132,8 +133,13 @@ drivers["sqlite"] = {
 		}.bind(this));
 
 		//Copy common column's data
-		var stmt = "INSERT INTO " + newTable.name + "(" + commonColumns.join() + ") SELECT " + commonColumns.join() + " FROM " + oldTable.name + ";";
-		this.execute(stmt, null, null, complete);
+		if(commonColumns.length == 0){
+			log.debug("All clumns for table " + newTable + " changed. Can't take over anything");
+			if(complete != null)complete(null);
+		}else{
+			var stmt = "INSERT INTO " + newTable.name + "(" + commonColumns.join() + ") SELECT " + commonColumns.join() + " FROM " + oldTable.name + ";";
+			this.execute(stmt, null, null, complete);
+		}
 	},
 
 	dropTable: function(table, complete){
@@ -385,17 +391,19 @@ DatabaseObject.load = function(db, type, callback, filter, each, relations){
 	var loadedObjects = [];
 	db.load(type, function(objects){
 		var pending = 0;
+		var allObjects = [];
 		var finished = function(object){
+			allObjects.push(object);
 			if(each != null)each(object);
 			pending--;
 			if(pending == 0 && callback != null){
-				callback(objects);
+				callback(allObjects);
 			}
 		}
 
 		pending++;
-		objects.forEach(function(o){
-			var object = new DatabaseObject(type, o);
+		objects.forEach(function(object){
+			object = new DatabaseObject(type, object);
 			pending++;
 			saveLoadedObject(loadedObjects, object);
 			if(relations)loadSubobjects(object, db, finished, loadedObjects);
@@ -403,7 +411,7 @@ DatabaseObject.load = function(db, type, callback, filter, each, relations){
 		});
 		pending--;
 
-		if(pending == 0 && callback != null)callback(objects);
+		if(pending == 0 && callback != null)callback(allObjects);
 	}, filter);
 }
 
@@ -531,4 +539,46 @@ DatabaseObject.prototype.remove = function(db, callback){
 		this.processing = false;
 		if(callback != null)callback(err);
 	}.bind(this));
+}
+
+function waitFor(what, callback){
+	var waitObject = { processing: true };
+	waitForHelper(what, callback, waitObject);
+	return waitObject;
+}
+
+function waitForHelper(what, callback, waitObject){
+	if(what instanceof Array){
+		var finished = true;
+		for(var i = 0; i < what.length; i++)
+		{
+			if(what[i].processing)
+			{
+				finished = false;
+				break;
+			}
+		}
+		if(finished){
+			//To avoid race conditions the callback is allowed to be
+			//executed before the status is changed
+			callback();
+			waitObject.processing = false;
+		}else{
+			setTimeout(function(){
+				waitForHelper(what, callback, waitObject);
+			}, 100);
+		}
+	}else{
+		if(what.processing)
+		{
+			setTimeout(function(){
+				waitForHelper(what, callback, waitObject);
+			}, 100);
+		}else{
+			//To avoid race conditions the callback is allowed to be
+			//executed before the status is changed
+			callback();
+			waitObject.processing = false;
+		}
+	}
 }

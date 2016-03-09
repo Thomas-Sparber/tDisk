@@ -2,6 +2,9 @@
   "name": "angular2-quickstart",
   "version": "1.0.0",
   "scripts": {
+    "compile": "cd webinterface && npm run tsc:w",
+    "start": "concurrent \"npm run compile\" \"node server.js\" ",
+    "typings" : "typings"
   },
   "license": "ISC",
   "dependencies": {
@@ -10,5 +13,6 @@
 	"loglevel": "1.4.0"
   },
   "devDependencies": {
+    "concurrently": "^1.0.0"
   }
 }

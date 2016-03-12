@@ -34,8 +34,8 @@
 		],
 		"defaultData": [
 			{ "name": "Admins", "description": "Administrators" },
-			{ "name": "Users", "description": "Administrators" },
-			{ "name": "Powerusers", "description": "Administrators" }
+			{ "name": "Users", "description": "Users" },
+			{ "name": "Powerusers", "description": "Powerusers" }
 		]
 	},
 

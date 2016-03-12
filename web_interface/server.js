@@ -5,7 +5,7 @@ var td = require("./td-objects.js");
 
 var app = express();
 
-var u = new td.User("tom");
+/*var u = new td.User("tom");
 
 u.setUsergroups( [] );
 
@@ -30,7 +30,7 @@ wait = td.waitFor([ wait,u ], function(){
 
 wait = td.waitFor([ wait,u ], function(){
 	console.log(loadedGroups);
-});
+});*/
 
 
 

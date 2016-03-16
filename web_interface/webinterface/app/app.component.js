@@ -1,6 +1,4 @@
-System.register(['angular2/core'], function(exports_1, context_1) {
-    "use strict";
-    var __moduleName = context_1 && context_1.id;
+System.register(['angular2/core', './disk-detail.component', './disk.service'], function(exports_1) {
     var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
         var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
         if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
@@ -10,37 +8,49 @@ System.register(['angular2/core'], function(exports_1, context_1) {
     var __metadata = (this && this.__metadata) || function (k, v) {
         if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
     };
-    var core_1;
-    var AppComponent, TDISKS;
+    var core_1, disk_detail_component_1, disk_service_1;
+    var AppComponent;
     return {
         setters:[
             function (core_1_1) {
                 core_1 = core_1_1;
+            },
+            function (disk_detail_component_1_1) {
+                disk_detail_component_1 = disk_detail_component_1_1;
+            },
+            function (disk_service_1_1) {
+                disk_service_1 = disk_service_1_1;
             }],
         execute: function() {
             AppComponent = (function () {
-                function AppComponent() {
+                function AppComponent(_diskService) {
+                    this._diskService = _diskService;
                     this.title = 'tDisk - boost your memory';
-                    this.tdisks = TDISKS;
-                }
-                AppComponent.prototype.onSelect = function (tdisk) {
-                    this.selectedtDisk = tdisk;
+                } //service in a _heroService private variable. Let's use it ( this..)
+                AppComponent.prototype.ngOnInit = function () {
+                    this.getDisks();
+                };
+                AppComponent.prototype.getDisks = function () {
+                    var _this = this;
+                    //act on the promise when it resolves successfully -> disks to display.
+                    //pass our callback function as an argument to the promise's then method:
+                    this._diskService.getDisks().then(function (disks) { return _this.disks = disks; });
+                };
+                AppComponent.prototype.onSelect = function (disk) {
+                    this.selectedDisk = disk;
                 };
                 AppComponent = __decorate([
                     core_1.Component({
                         selector: 'my-app',
-                        template: "\n        <h1>{{title}}</h1>\n        <h2>Current tDisk</h2>\n        <ul class=\"tdisks\">\n          <li *ngFor=\"#tdisk of tdisks\"\n            [class.selected]=\"tdisk === selectedtDisk\"\n            (click)=\"onSelect(tdisk)\">\n            <span class=\"badge\">{{tdisk.id}}</span> {{tdisk.name}}\n          </li>\n        </ul>\n\n        <div *ngIf=\"selectedtDisk\">\n            <h2>{{selectedtDisk.name}} details</h2>\n\t\t    <div><label>id: </label>{{selectedtDisk.id}}</div>\n\t\t    <div>\n\t\t\t    <label>name: </label>\n\t\t\t    <div><input [(ngModel)]=\"selectedtDisk.name\" placeholder=\"name\"></div>\n\t\t    </div>\n\t\t    <div><label>Memory: </label>{{selectedtDisk.memory}}</div>\n\t\t    <div><label>Speed: </label>{{selectedtDisk.avgspeed}}</div>\n        </div>\n    ",
+                        template: "\n        <h1>{{title}}</h1>\n        <h2>Current tDisks</h2>\n        <ul class=\"disks\">\n          <li *ngFor=\"#disk of disks\"\n            (click)=\"onSelect(disk)\">\n            <span class=\"badge\">{{disk.id}}</span> {{disk.name}}\n          </li>\n        </ul>\n\t\t\n\t\t<disk-detail [disk]=\"selectedDisk\"></disk-detail>\n    ",
+                        directives: [disk_detail_component_1.DiskDetailComponent],
+                        providers: [disk_service_1.DiskService] //providers array tells Angular to create a fresh instance of the HeroService when it creates a new AppComponent	
                     }), 
-                    __metadata('design:paramtypes', [])
+                    __metadata('design:paramtypes', [disk_service_1.DiskService])
                 ], AppComponent);
                 return AppComponent;
-            }());
+            })();
             exports_1("AppComponent", AppComponent);
-            TDISKS = [
-                { "id": 1, "name": "Superschnell", "memory": 3.5, "avgspeed": 50 },
-                { "id": 2, "name": "Normal", "memory": 5, "avgspeed": 25 },
-                { "id": 3, "name": "Supergroß", "memory": 10, "avgspeed": 15 }
-            ];
         }
     }
 });

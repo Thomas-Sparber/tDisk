@@ -1,4 +1,4 @@
-export interface tDisk {
+export interface Disk {
 	id: number;
 	name: string;
 	memory: number;

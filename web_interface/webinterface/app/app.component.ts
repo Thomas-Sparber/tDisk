@@ -1,49 +1,46 @@
 ﻿import {Component} from 'angular2/core';
-import {tDisk} from './tdisk';
-
+import {Disk} from './disk';
+import {DiskDetailComponent} from './disk-detail.component';
+import {DiskService} from './disk.service';
+import {OnInit} from 'angular2/core';
 
 @Component({
     selector: 'my-app',
     template: `
         <h1>{{title}}</h1>
-        <h2>Current tDisk</h2>
-        <ul class="tdisks">
-          <li *ngFor="#tdisk of tdisks"
-            [class.selected]="tdisk === selectedtDisk"
-            (click)="onSelect(tdisk)">
-            <span class="badge">{{tdisk.id}}</span> {{tdisk.name}}
+        <h2>Current tDisks</h2>
+        <ul class="disks">
+          <li *ngFor="#disk of disks"
+            (click)="onSelect(disk)">
+            <span class="badge">{{disk.id}}</span> {{disk.name}}
           </li>
         </ul>
-
-        <div *ngIf="selectedtDisk">
-            <h2>{{selectedtDisk.name}} details</h2>
-		    <div><label>id: </label>{{selectedtDisk.id}}</div>
-		    <div>
-			    <label>name: </label>
-			    <div><input [(ngModel)]="selectedtDisk.name" placeholder="name"></div>
-		    </div>
-		    <div><label>Memory: </label>{{selectedtDisk.memory}}</div>
-		    <div><label>Speed: </label>{{selectedtDisk.avgspeed}}</div>
-        </div>
+		
+		<disk-detail [disk]="selectedDisk"></disk-detail>
     `,
-
+	
+	directives: [DiskDetailComponent],
+	providers: [DiskService]		//providers array tells Angular to create a fresh instance of the HeroService when it creates a new AppComponent	
 	})
 
-export class AppComponent {
+export class AppComponent implements OnInit {
+
+	ngOnInit() {
+		this.getDisks();
+	}
     title = 'tDisk - boost your memory'
+	disks: Disk[];
+    selectedDisk: Disk;
 	
-    tdisks = TDISKS;
-    selectedtDisk: tDisk;
+	constructor(private _diskService: DiskService) { }		//service in a _heroService private variable. Let's use it ( this..)
+	
+	getDisks(){
+		//act on the promise when it resolves successfully -> disks to display.
+		//pass our callback function as an argument to the promise's then method:
+		this._diskService.getDisks().then(disks => this.disks = disks);
+	}
 
-    onSelect(tdisk: tDisk) {
-        this.selectedtDisk = tdisk;
-    }
- 
-}
-
-var TDISKS: tDisk[] = [
-	{"id": 1, "name": "Superschnell", "memory": 3.5, "avgspeed": 50},
-	{"id": 2, "name": "Normal", "memory": 5, "avgspeed": 25},
-	{"id": 3, "name": "Supergroß", "memory": 10, "avgspeed": 15}
-];
+ 	onSelect(disk: Disk) {
+        this.selectedDisk = disk;
+    }  
 

@@ -1,9 +1,13 @@
-module.exports = {};
+module.exports = {
+	callBackend: callBackend
+};
 
 var db = require("./database.js");
-var util = require('util');
+var util = require("util");
 var config = require("./configuration.json");
 var log = require("loglevel");
+var fs = require("fs");
+var child_process = require('child_process');
 
 module.exports.waitFor = db.waitFor;
 
@@ -350,4 +354,30 @@ function newTDObject(name, defaultProperty){
 
 for(var i = 0; i < database.tables.length; i++){
 	newTDObject(database.tables[i].name, database.tables[i].columns[0].name);
+}
+
+var backendPath = null;
+var files = [ "../backend/tdisk", "../backend/tdisk.exe" ];
+for(var i = 0; i < files.length; i++){
+	try {
+		fs.accessSync(files[i], fs.X_OK);
+		backendPath = files[i];
+		log.info("tDisk backend is " + backendPath);
+		break;
+	}catch(e){}
+}
+
+function callBackend(args, callback){
+	var newArgs = [ "--output-format=json" ];
+	args.forEach(function(arg){ newArgs.push(arg); });
+	log.debug("Executing " + backendPath + " " + newArgs);
+	child_process.execFile(backendPath, newArgs, function(error, stdout, stderr){
+		if(error || stderr != "")log.error("tDisk backend reported: " + stderr);
+
+		try{
+			callback(JSON.parse(stdout));
+		}catch(e){
+			callback(stdout);
+		}
+	});
 }

@@ -1,5 +1,6 @@
 var express = require('express');
 var log = require("loglevel");
+
 log.setLevel("debug");
 var td = require("./td-objects.js");
 
@@ -41,12 +42,84 @@ ug.load(function(){
 
 app.use(express.static(__dirname + '/webinterface'));
 
-app.get('/request/:name', function (req, res) {
-    var name = req.params.name;
-    console.log('Requested ' + name);
-    res.send({
-		response: "Antwort: " + name,
-		logmessage: "Blabla"
+app.get("/request/control/:command*", function(req, res, next){
+	var command = req.params.command;
+	log.debug("Control request: " + command + " (" + req.params[0] + ")");
+	next();
+});
+
+app.get("/request/control/:command/:arg1", function(req, res){
+    var command = req.params.command;
+	var arg1 = req.params.arg1;
+	td.callBackend([ command, arg1 ], function(result){
+		res.json(result);
+	});
+});
+
+app.get("/request/control/:command/:arg1/:arg2", function(req, res){
+    var command = req.params.command;
+	var arg1 = req.params.arg1;
+	var arg2 = req.params.arg2;
+	td.callBackend([ command, arg1, arg2 ], function(result){
+		res.json(result);
+	});
+});
+
+app.get("/request/control/:command/:arg1/:arg2:arg3", function(req, res){
+    var command = req.params.command;
+	var arg1 = req.params.arg1;
+	var arg2 = req.params.arg2;
+	var arg2 = req.params.arg3;
+	td.callBackend([ command, arg1, arg2, arg3 ], function(result){
+		res.json(result);
+	});
+});
+
+
+
+
+app.get("/request/tdisk/:tdisk/:command*", function(req, res, next){
+	var tdisk = req.params.tdisk;
+	var command = req.params.command;
+	log.debug("tDisk " + tdisk + " request: " + command + " (" + req.params[0] + ")");
+	next();
+});
+
+app.get("/request/tdisk/:tdisk/:command", function(req, res, next){
+	var tdisk = req.params.tdisk;
+	var command = req.params.command;
+	td.callBackend([ command, tdisk ], function(result){
+		res.json(result);
+	});
+});
+
+app.get("/request/tdisk/:tdisk/:command/:arg1", function(req, res, next){
+	var tdisk = req.params.tdisk;
+	var command = req.params.command;
+	var arg1 = req.params.arg1;
+	td.callBackend([ command, tdisk, arg1 ], function(result){
+		res.json(result);
+	});
+});
+
+app.get("/request/tdisk/:tdisk/:command/:arg1/:arg2", function(req, res, next){
+	var tdisk = req.params.tdisk;
+	var command = req.params.command;
+	var arg1 = req.params.arg1;
+	var arg2 = req.params.arg2;
+	td.callBackend([ command, tdisk, arg1, arg2 ], function(result){
+		res.json(result);
+	});
+});
+
+app.get("/request/tdisk/:tdisk/:command/:arg1/:arg2/:arg3", function(req, res, next){
+	var tdisk = req.params.tdisk;
+	var command = req.params.command;
+	var arg1 = req.params.arg1;
+	var arg2 = req.params.arg2;
+	var arg2 = req.params.arg3;
+	td.callBackend([ command, tdisk, arg1, arg2, arg3 ], function(result){
+		res.json(result);
 	});
 });
 

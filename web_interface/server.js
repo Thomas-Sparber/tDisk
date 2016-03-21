@@ -52,7 +52,7 @@ app.get("/request/control/:command/:arg1", function(req, res){
     var command = req.params.command;
 	var arg1 = req.params.arg1;
 	if(command == "get_tdisks"){
-		res.json('[{ "name": "Disk1" }]');
+		res.json('[{ "id": 4, "name": "Disk4", "memory": 1235, "avgspeed": 1243543 }]');
 		return;
 	}
 	td.callBackend([ command, arg1 ], function(result){

@@ -44,6 +44,10 @@ app.use(express.static(__dirname + '/webinterface'));
 
 app.get("/request/control/:command*", function(req, res, next){
 	var command = req.params.command;
+	if(command == "get_tdisks"){
+		res.json('[{ "id": 4, "name": "Disk4", "memory": 1235, "avgspeed": 1243543 }]');
+		return;
+	}
 	log.debug("Control request: " + command + " (" + req.params[0] + ")");
 	next();
 });
@@ -51,10 +55,6 @@ app.get("/request/control/:command*", function(req, res, next){
 app.get("/request/control/:command/:arg1", function(req, res){
     var command = req.params.command;
 	var arg1 = req.params.arg1;
-	if(command == "get_tdisks"){
-		res.json('[{ "id": 4, "name": "Disk4", "memory": 1235, "avgspeed": 1243543 }]');
-		return;
-	}
 	td.callBackend([ command, arg1 ], function(result){
 		res.json(result);
 	});

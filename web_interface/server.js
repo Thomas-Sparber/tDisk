@@ -45,7 +45,7 @@ app.use(express.static(__dirname + '/webinterface'));
 app.get("/request/control/:command*", function(req, res, next){
 	var command = req.params.command;
 	if(command == "get_tdisks"){
-		res.json('[{ "id": 4, "name": "Disk4", "memory": 1235, "avgspeed": 1243543 }]');
+		res.json([{ id: 4, name: "Disk4", memory: 1235, avgspeed: 1243543 }]);
 		return;
 	}
 	log.debug("Control request: " + command + " (" + req.params[0] + ")");

@@ -51,6 +51,10 @@ app.get("/request/control/:command*", function(req, res, next){
 app.get("/request/control/:command/:arg1", function(req, res){
     var command = req.params.command;
 	var arg1 = req.params.arg1;
+	if(command == "get_tdisks"){
+		res.json('[{ "name": "Disk1" }]');
+		return;
+	}
 	td.callBackend([ command, arg1 ], function(result){
 		res.json(result);
 	});

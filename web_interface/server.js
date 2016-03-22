@@ -48,6 +48,13 @@ app.get("/request/control/:command*", function(req, res, next){
 	next();
 });
 
+app.get("/request/control/:command/", function(req, res){
+    var command = req.params.command;
+	td.callBackend([ command ], function(result){
+		res.json(result);
+	});
+});
+
 app.get("/request/control/:command/:arg1", function(req, res){
     var command = req.params.command;
 	var arg1 = req.params.arg1;

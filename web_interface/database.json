@@ -4,12 +4,6 @@
 		"columns": [
 			"name",
 			"value"
-		],
-		"defaultData": [
-			{ "name": "Test1", "value": "Test1" },
-			{ "name": "Test2", "value": "Test2" },
-			{ "name": "Test3", "value": "Test3" },
-			{ "name": "Test4", "value": "Test4" }
 		]
 	},
 
@@ -55,6 +49,21 @@
 			{ "user": "tom", "usergroup": "Powerusers" },
 			{ "user": "tom", "usergroup": "Users" },
 			{ "user": "chris", "usergroup": "Users" }
+		]
+	},
+	
+	{
+		"name": "tDisk",
+		"columns": [
+			{
+				"name": "minornumber",
+				"type": "int"
+			},
+			"name"
+		],
+		"defaultData": [
+			{ "minornumber": 0, "name": "Super coole tDisk" },
+			{ "minornumber": 1, "name": "Super schnelle tDisk" }
 		]
 	}
 ]

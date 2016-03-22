@@ -50,7 +50,7 @@ app.get("/request/control/:command*", function(req, res, next){
 
 app.get("/request/control/:command/", function(req, res){
     var command = req.params.command;
-	td.callBackend([ command ], function(result){
+	td.callControlBackend(command, [], function(result){
 		res.json(result);
 	});
 });
@@ -58,7 +58,7 @@ app.get("/request/control/:command/", function(req, res){
 app.get("/request/control/:command/:arg1", function(req, res){
     var command = req.params.command;
 	var arg1 = req.params.arg1;
-	td.callBackend([ command, arg1 ], function(result){
+	td.callControlBackend(command, [ arg1 ], function(result){
 		res.json(result);
 	});
 });
@@ -67,7 +67,7 @@ app.get("/request/control/:command/:arg1/:arg2", function(req, res){
     var command = req.params.command;
 	var arg1 = req.params.arg1;
 	var arg2 = req.params.arg2;
-	td.callBackend([ command, arg1, arg2 ], function(result){
+	td.callControlBackend(command, [ arg1, arg2 ], function(result){
 		res.json(result);
 	});
 });
@@ -77,7 +77,7 @@ app.get("/request/control/:command/:arg1/:arg2:arg3", function(req, res){
 	var arg1 = req.params.arg1;
 	var arg2 = req.params.arg2;
 	var arg2 = req.params.arg3;
-	td.callBackend([ command, arg1, arg2, arg3 ], function(result){
+	td.callBackend(command, [ arg1, arg2, arg3 ], function(result){
 		res.json(result);
 	});
 });
@@ -95,7 +95,7 @@ app.get("/request/tdisk/:tdisk/:command*", function(req, res, next){
 app.get("/request/tdisk/:tdisk/:command", function(req, res, next){
 	var tdisk = req.params.tdisk;
 	var command = req.params.command;
-	td.callBackend([ command, tdisk ], function(result){
+	td.callTDiskBackend(command, tdisk, [], function(result){
 		res.json(result);
 	});
 });
@@ -104,7 +104,7 @@ app.get("/request/tdisk/:tdisk/:command/:arg1", function(req, res, next){
 	var tdisk = req.params.tdisk;
 	var command = req.params.command;
 	var arg1 = req.params.arg1;
-	td.callBackend([ command, tdisk, arg1 ], function(result){
+	td.callTDiskBackend(command, tdisk, [ arg1 ], function(result){
 		res.json(result);
 	});
 });
@@ -114,7 +114,7 @@ app.get("/request/tdisk/:tdisk/:command/:arg1/:arg2", function(req, res, next){
 	var command = req.params.command;
 	var arg1 = req.params.arg1;
 	var arg2 = req.params.arg2;
-	td.callBackend([ command, tdisk, arg1, arg2 ], function(result){
+	td.callTDiskBackend(command, tdisk, [ arg1, arg2 ], function(result){
 		res.json(result);
 	});
 });
@@ -125,7 +125,7 @@ app.get("/request/tdisk/:tdisk/:command/:arg1/:arg2/:arg3", function(req, res, n
 	var arg1 = req.params.arg1;
 	var arg2 = req.params.arg2;
 	var arg2 = req.params.arg3;
-	td.callBackend([ command, tdisk, arg1, arg2, arg3 ], function(result){
+	td.callTDiskBackend(command, tdisk, [ arg1, arg2, arg3 ], function(result){
 		res.json(result);
 	});
 });

@@ -1,5 +1,6 @@
 module.exports = {
-	callBackend: callBackend
+	callControlBackend: callControlBackend,
+	callTDiskBackend: callTDiskBackend
 };
 
 var db = require("./database.js");
@@ -367,7 +368,102 @@ for(var i = 0; i < files.length; i++){
 	}catch(e){}
 }
 
+function callControlBackend(command, args, callback){
+	var newArgs = [ command ];
+	args.forEach(function(arg){ newArgs.push(arg); });
+	
+	switch(command){
+	case "get_tdisks":
+		var waitObject = { processing: true };
+		callBackend(newArgs, function(tDisks){
+			if(!(tDisks instanceof Array)){
+				log.warn("Result of backend is not an array: " + typeof(tDisks));
+				callback("");
+				waitObject.processing = false;
+				return;
+			}
+			var result = [];
+			var wait = [];
+			tDisks.forEach(function(tDisk){
+				var r = {
+					minornumber: tDisk.minornumber,
+					path: tDisk.name,
+					size: tDisk.size
+				};
+				var loaded = new module.exports.tDisk({ minornumber: tDisk.minornumber });
+				loaded.load(function(){
+					r.name = loaded.name;
+				});
+				wait.push(loaded);
+				result.push(r);
+			});
+			module.exports.waitFor(wait, function(){
+				callback(result);
+				waitObject.processing = false;
+			});
+		});
+		return waitObject;
+	default:
+		return callBackend(newArgs, callback);
+	}
+}
+
+function callTDiskBackend(command, tdisk, args, callback){
+	var newArgs = [ command, tdisk ];
+	args.forEach(function(arg){ newArgs.push(arg); });
+	
+	switch(command){
+	case "get_tdisk":
+		var waitObject = { processing: true };
+		callBackend(newArgs, function(tDisk){
+			if(!(tDisk instanceof Object)){
+				log.warn("Result of backend is not an object: " + typeof(tDisk));
+				callback("");
+				waitObject.processing = false;
+				return;
+			}
+			var wait = [];
+			var result = {
+				minornumber: tDisk.minornumber,
+				path: tDisk.name,
+				size: tDisk.size,
+				internal_devices: []
+			};
+			var loaded = new module.exports.tDisk({ minornumber: tDisk.minornumber });
+			loaded.load(function(){
+				result.name = loaded.name;
+			});
+			wait.push(loaded);
+			var w = callBackend([ "get_internal_devices_count", tDisk.minornumber ], function(devicesCount){
+				for(var device = 1; device <= devicesCount; device++){
+					var newW = callBackend([ "get_device_info", tDisk.minornumber, device ], function(info){
+						if(!(info instanceof Object)){
+							console.log("Internal device info is not an object as expected: ", typeof(tDisk));
+							return;
+						}
+						result.internal_devices.push({
+							type: info.type,
+							name: info.name,
+							performance: (info.performance.avg_read_time_cycles + info.performance.avg_write_time_cycles) / 2
+						});
+					});
+					wait.push(newW);
+				}
+			});
+			wait.push(w);
+			module.exports.waitFor(wait, function(){
+				callback(result);
+				waitObject.processing = false;
+			});
+		});
+		return waitObject;
+	default:
+		return callBackend(newArgs, callback);
+	}
+}
+
 function callBackend(args, callback){
+	var waitObject = { processing: true };
 	var newArgs = [ "--output-format=json" ];
 	args.forEach(function(arg){ newArgs.push(arg); });
 	log.debug("Executing " + backendPath + " " + newArgs);
@@ -379,5 +475,7 @@ function callBackend(args, callback){
 		}catch(e){
 			callback(stdout);
 		}
+		waitObject.processing = false;
 	});
+	return waitObject;
 }

@@ -1,0 +1,14 @@
+@tom
+
+disk.service.ts
+	'app/fakedata.json' erstellt für Daten
+	 Richtigerweise: request/control/.. -> Daten aus der tdisk.exe oda wat? :-)
+
+	getDisk - mit Promise gearbeitet aus mock disks.. funkt
+		aber wie mit json auslesen?
+
+mock-disks.ts
+	internal_devices - wie als array. atm string? =^ array?
+
+disk-detail.component
+	let id = +this._routeParams.get('id'); hier übergeben wir ja die ID mittels param an 	diskservice, ok mit json daten? denk scho oder.

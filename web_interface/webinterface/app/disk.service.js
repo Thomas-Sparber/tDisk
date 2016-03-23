@@ -1,4 +1,4 @@
-System.register(['angular2/core', './mock-disks'], function(exports_1) {
+System.register(['angular2/core', './mock-disks', 'angular2/http', 'rxjs/Observable'], function(exports_1) {
     var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
         var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
         if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
@@ -8,7 +8,7 @@ System.register(['angular2/core', './mock-disks'], function(exports_1) {
     var __metadata = (this && this.__metadata) || function (k, v) {
         if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
     };
-    var core_1, mock_disks_1;
+    var core_1, mock_disks_1, http_1, Observable_1;
     var DiskService;
     return {
         setters:[
@@ -17,17 +17,35 @@ System.register(['angular2/core', './mock-disks'], function(exports_1) {
             },
             function (mock_disks_1_1) {
                 mock_disks_1 = mock_disks_1_1;
+            },
+            function (http_1_1) {
+                http_1 = http_1_1;
+            },
+            function (Observable_1_1) {
+                Observable_1 = Observable_1_1;
             }],
         execute: function() {
             DiskService = (function () {
-                function DiskService() {
+                function DiskService(http) {
+                    this.http = http;
                 }
+                DiskService.prototype.handleError = function (error) {
+                    console.error(error);
+                    return Observable_1.Observable.throw(error.json().error || 'Server error');
+                };
                 DiskService.prototype.getDisks = function () {
-                    return Promise.resolve(mock_disks_1.DISKS); // Promise = asynchronous technique, e.g. waiting for server response, not immediately displaying disks..			
+                    //return this.http.get("request/control/get_tdisks")
+                    return this.http.get('app/fakedata.json')
+                        .map(function (res) { return res.json().data; })
+                        .catch(this.handleError);
+                };
+                DiskService.prototype.getDisk = function (id) {
+                    //return this.http.get("request/control/get_tdisk/"+id)
+                    return Promise.resolve(mock_disks_1.DISKS).then(function (disks) { return disks.filter(function (disk) { return disk.id === id; })[0]; });
                 };
                 DiskService = __decorate([
                     core_1.Injectable(), 
-                    __metadata('design:paramtypes', [])
+                    __metadata('design:paramtypes', [http_1.Http])
                 ], DiskService);
                 return DiskService;
             })();

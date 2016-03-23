@@ -1,4 +1,4 @@
-System.register(['angular2/core'], function(exports_1) {
+System.register(['./disk.service', 'angular2/router', 'angular2/core'], function(exports_1) {
     var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
         var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
         if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
@@ -8,26 +8,44 @@ System.register(['angular2/core'], function(exports_1) {
     var __metadata = (this && this.__metadata) || function (k, v) {
         if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
     };
-    var core_1;
+    var disk_service_1, router_1, core_1;
     var DiskDetailComponent;
     return {
         setters:[
+            function (disk_service_1_1) {
+                disk_service_1 = disk_service_1_1;
+            },
+            function (router_1_1) {
+                router_1 = router_1_1;
+            },
             function (core_1_1) {
                 core_1 = core_1_1;
             }],
         execute: function() {
             //create metadata with @Component decorator: specify selector name to identify this component's element.
             DiskDetailComponent = (function () {
-                function DiskDetailComponent() {
+                function DiskDetailComponent(_diskService, _routeParams) {
+                    this._diskService = _diskService;
+                    this._routeParams = _routeParams;
                 }
+                DiskDetailComponent.prototype.ngOnInit = function () {
+                    var _this = this;
+                    var id = +this._routeParams.get('id'); //route paramater string, id number -> convert string2nr with +
+                    this._diskService.getDisk(id)
+                        .then(function (disk) { return _this.disk = disk; });
+                };
+                DiskDetailComponent.prototype.goBack = function () {
+                    window.history.back();
+                };
                 DiskDetailComponent = __decorate([
                     core_1.Component({
                         selector: 'disk-detail',
-                        template: "\n\t\t<!-- Hide the empty detail with ngIf -->\n\t\t<div *ngIf=\"disk\">\n            <h2>{{disk.name}} details</h2>\n\t\t    <div><label>id: </label>{{disk.id}}</div>\n\t\t    <div>\n\t\t\t    <label>name: </label>\n\t\t\t    <div><input [(ngModel)]=\"disk.name\" placeholder=\"name\"></div>\n\t\t    </div>\n\t\t    <div><label>Memory: </label>{{disk.memory}}</div>\n\t\t    <div><label>Speed: </label>{{disk.avgspeed}}</div>\n        </div>\n\t",
+                        templateUrl: 'app/disk-detail.component.html',
+                        styleUrls: ['app/disk-detail.component.css'],
                         //Mandatory! target property has to be an input property, or error!
                         inputs: ['disk'] //vgl. app.component.ts --> line 19
                     }), 
-                    __metadata('design:paramtypes', [])
+                    __metadata('design:paramtypes', [disk_service_1.DiskService, router_1.RouteParams])
                 ], DiskDetailComponent);
                 return DiskDetailComponent;
             })();

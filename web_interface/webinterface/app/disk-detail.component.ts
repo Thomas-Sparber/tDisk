@@ -1,31 +1,32 @@
-import {Component} from 'angular2/core';
-import {Disk} from './disk';
-
+import	{Disk}				from	'./disk';
+import	{DiskService}		from	'./disk.service';
+import	{RouteParams}		from	'angular2/router';
+import	{Component, OnInit}	from	'angular2/core';
 
 //create metadata with @Component decorator: specify selector name to identify this component's element.
 @Component({
 	selector: 'disk-detail',
-	template: `
-		<!-- Hide the empty detail with ngIf -->
-		<div *ngIf="disk">
-            <h2>{{disk.name}} details</h2>
-		    <div><label>id: </label>{{disk.id}}</div>
-		    <div>
-			    <label>name: </label>
-			    <div><input [(ngModel)]="disk.name" placeholder="name"></div>
-		    </div>
-		    <div><label>Memory: </label>{{disk.memory}}</div>
-		    <div><label>Speed: </label>{{disk.avgspeed}}</div>
-        </div>
-	`,
-	
+	templateUrl: 'app/disk-detail.component.html',
+	styleUrls: ['app/disk-detail.component.css'],
 	//Mandatory! target property has to be an input property, or error!
 	inputs: ['disk'] //vgl. app.component.ts --> line 19
 })
 
-
-//Export class, make it available for other components
-export class DiskDetailComponent {
+export class DiskDetailComponent implements OnInit {
 	disk: Disk;
-
+	
+	constructor(
+		private _diskService: DiskService,
+		private _routeParams: RouteParams) {
+	}
+	
+	ngOnInit() {
+		let id = +this._routeParams.get('id');		//route paramater string, id number -> convert string2nr with +
+		this._diskService.getDisk(id)
+		  .then(disk => this.disk = disk);
+	}
+	
+	goBack() {
+		window.history.back();
+	}
 }

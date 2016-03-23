@@ -1,6 +1,7 @@
 export interface Disk {
 	id: number;
+	path: string;
 	name: string;
-	memory: number;
-	avgspeed: number;
+	size: number;
+	internal_devices: string;
 }

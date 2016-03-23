@@ -1,0 +1,12 @@
+<!-- Hide the empty detail with ngIf -->
+<div *ngIf="disk">
+	<h2>{{disk.name}} details</h2>
+	<div><label>id: </label>{{disk.id}}</div>
+	<div>
+		<label>name: </label>
+		<div><input [(ngModel)]="disk.name" placeholder="name"></div>
+	</div>
+	<div><label>Memory: </label>{{disk.memory}}</div>
+	<div><label>Speed: </label>{{disk.avgspeed}}</div>
+	<button (click)="goBack()">Back</button>
+</div>

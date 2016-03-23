@@ -1,0 +1,27 @@
+<!--
+        <h2>Current tDisks</h2>
+        <ul class="disks">
+          <li *ngFor="#disk of disks"
+            (click)="onSelect(disk)">
+            <span class="badge">{{disk.id}}</span> {{disk.name}}
+          </li>
+        </ul>
+		<disk-detail [disk]="selectedDisk"></disk-detail>-->	
+		
+<h3>My tDisks</h3>
+<div class="grid grid-pad">
+  <div *ngFor="#disk of disks" (click)="gotoDetail(disk)" class="col-1-4" >
+    <div class="module disk">
+      <h4>{{disk.name}}</h4>
+    </div>
+  </div>
+</div>	
+
+<div>
+  New disk:
+  <input #newdisk />
+  <button (click)="addDisk(newDisk.value); newDisk.value=''">
+    Add Disk
+  </button>
+  <div class="error" *ngIf="errorMessage">{{errorMessage}}</div>
+</div>

@@ -29,16 +29,16 @@ export class DisksComponent implements OnInit {
 
 	getDisks(){
 		//pass our callback function as an argument to the promise's then method:
-		this._diskService.getDisks().subscribe(disks => {this.disks = disks;console.debug(disks)}, error => this.errorMessage = <any>error);
+		this._diskService.getDisks().subscribe(disks => this.disks = disks, error => this.errorMessage = <any>error);
 	}
-
+    
  	onSelect(disk: Disk) {
         this.selectedDisk = disk;
     }
 
 	gotoDetail(disk: Disk) {
-		let link = ['DiskDetail', {id: disk.id}];	//set a route link parameters array
-		this._router.navigate(link);				//pass the array to the router's navigate method.
+		let link = ['DiskDetail', {minornumber: disk.minornumber}];	//set a route link parameters array
+		this._router.navigate(link);				                //pass the array to the router's navigate method.
 	}
 
 	 addDisk (name: string) {

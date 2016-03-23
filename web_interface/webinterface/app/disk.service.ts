@@ -15,16 +15,18 @@ export class DiskService {
 	}
 	
 	getDisks() {				//The consumer doesn't know how the service gets the data. Our HeroService could get Hero data from anywhere. It could get the data from a web service or local storage or from a mock data source.				
-		//return this.http.get("request/control/get_tdisks")
-		return this.http.get('app/fakedata.json')
-            .map(res => <Disk[]> res.json().data)
+		return this.http.get('request/control/get_tdisks')
+		//return this.http.get('app/fakedata.json')
+            .map(res => <Disk[]> res.json())
             .catch(this.handleError);			
 	}
 	
-	getDisk(id: number) {
-		//return this.http.get("request/control/get_tdisk/"+id)
-		return Promise.resolve(DISKS).then(
-		disks => disks.filter(disk => disk.id === id)[0]
+    getDisk(minornumber: number) {
+        return this.http.get('/request/tdisk/' + minornumber+'/get_tdisk')
+            .map(res => <Disk>res.json())
+            .catch(this.handleError);	
+		//return Promise.resolve(DISKS).then(
+		//disks => disks.filter(disk => disk.id === id)[0]
 	}
 }
 

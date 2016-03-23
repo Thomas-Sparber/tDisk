@@ -21,9 +21,9 @@ export class DiskDetailComponent implements OnInit {
 	}
 	
 	ngOnInit() {
-		let id = +this._routeParams.get('id');		//route paramater string, id number -> convert string2nr with +
-		this._diskService.getDisk(id)
-		  .then(disk => this.disk = disk);
+        let minornumber = +this._routeParams.get('minornumber');		//route paramater string, id number -> convert string2nr with +
+        this._diskService.getDisk(minornumber)
+		  .subscribe(disk => this.disk = disk);
 	}
 	
 	goBack() {

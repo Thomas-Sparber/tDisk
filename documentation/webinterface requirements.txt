@@ -1,4 +1,4 @@
-Landing Page
+﻿Landing Page
 	Link Wizard
 	Übersicht tDisks (falls vorhanden)
 	Message Bereich (Warnugnen, ausgefallene Fesplatten, Updates...)
@@ -13,10 +13,6 @@ Wizard
 	Empfohlene Konfiguration (Information kommt vom Treiber)
 	Redundanz auswählen
 	Vorerst nur Empfohlene Konfiguration möglich - Erweiterte Optionen später
-
-
-
-
 
 Nächste Schritte
 

@@ -1,7 +1,9 @@
+import  {internaldevices}   from    './internaldevices';
+
 export interface Disk {
-	id: number;
+	minornumber: number;
 	path: string;
 	name: string;
 	size: number;
-	internal_devices: string;
+    internal_devices: internaldevices[];
 }

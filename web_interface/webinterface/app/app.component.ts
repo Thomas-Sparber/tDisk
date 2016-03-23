@@ -31,7 +31,7 @@ import	{RouteConfig, ROUTER_DIRECTIVES, ROUTER_PROVIDERS} from 'angular2/router'
 	},
 	
 	{
-		path: '/detail/:id',			//colon (:) in path indicates that :id is a placeholder (filled with a specific disk id when navigating to DiskDetailComponent.
+        path: '/detail/:minornumber',			//colon (:) in path indicates that :id is a placeholder (filled with a specific disk id when navigating to DiskDetailComponent.
 		name: 'DiskDetail',
 		component: DiskDetailComponent
 	}

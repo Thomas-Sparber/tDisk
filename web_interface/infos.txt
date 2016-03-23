@@ -12,3 +12,5 @@ mock-disks.ts
 
 disk-detail.component
 	let id = +this._routeParams.get('id'); hier übergeben wir ja die ID mittels param an 	diskservice, ok mit json daten? denk scho oder.
+
+lambda funktion googlen

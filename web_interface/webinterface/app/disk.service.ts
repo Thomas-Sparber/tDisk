@@ -6,28 +6,33 @@ import {Observable}     from 'rxjs/Observable'
 
 @Injectable() //atm empty ;) best practise to add decorator anyway
 export class DiskService {
-	
-	constructor (private http: Http) {}
-	
-	private handleError (error: Response) {
-		console.error(error);
-		return Observable.throw(error.json().error || 'Server error');
-	}
-	
-	getDisks() {				//The consumer doesn't know how the service gets the data. Our HeroService could get Hero data from anywhere. It could get the data from a web service or local storage or from a mock data source.				
-		return this.http.get('request/control/get_tdisks')
-		//return this.http.get('app/fakedata.json')
-            .map(res => <Disk[]> res.json())
-            .catch(this.handleError);			
-	}
-	
+
+    constructor(private http: Http) { }
+
+    private handleError(error: Response) {
+        console.error(error);
+        return Observable.throw(error.json().error || 'Server error');
+    }
+
+    getDisks() {				//The consumer doesn't know how the service gets the data. Our HeroService could get Hero data from anywhere. It could get the data from a web service or local storage or from a mock data source.				
+        return this.http.get('request/control/get_tdisks')
+            //return this.http.get('app/fakedata.json')
+            .map(res => <Disk[]>res.json())
+            .catch(this.handleError);
+    }
+
     getDisk(minornumber: number) {
-        return this.http.get('/request/tdisk/' + minornumber+'/get_tdisk')
+        return this.http.get('/request/tdisk/' + minornumber + '/get_tdisk')
             .map(res => <Disk>res.json())
             .catch(this.handleError);	
-		//return Promise.resolve(DISKS).then(
-		//disks => disks.filter(disk => disk.id === id)[0]
-	}
+        //return Promise.resolve(DISKS).then(
+        //disks => disks.filter(disk => disk.id === id)[0]
+    }
+
+    deleteDisk(minornumber: number) {
+        return this.http.get('/request/control/remove/' + minornumber)
+            .map(res => <string>res.json())    //string Antwort vom http => Weitergabe als Ergebnis
+            .catch(this.handleError);	  
+    }
+
 }
-
-

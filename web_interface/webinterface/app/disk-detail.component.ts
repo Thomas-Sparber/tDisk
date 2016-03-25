@@ -28,5 +28,12 @@ export class DiskDetailComponent implements OnInit {
 	
 	goBack() {
 		window.history.back();
-	}
+    }
+
+    deleteDisk() {  //Aufruf fürs html., könnte sonst wie heißen
+        let minornumber = +this._routeParams.get('minornumber');		//route paramater string, id number -> convert string2nr with +
+        this._diskService.deleteDisk(minornumber)
+            .subscribe(res => alert(res));
+    }
+
 }

@@ -7,6 +7,8 @@
 		<div><input [(ngModel)]="disk.name" placeholder="name"></div>
 	</div>
 	<div><label>Memorysize: </label>{{disk.size}}</div>
-	<div><label>Internal Devices: </label>{{disk.internal_devices | json}}</div>
-	<button (click)="goBack()">Back</button>
+	<div><label>Internal Devices: </label>{{disk.internal_devices}}</div>
+    <ul><li *ngFor="#device of disk.internal_devices">{{device.name}} {{device.performance}}</li> </ul>
+    <button (click)="goBack()">Back</button>
+    <button (click)="deleteDisk()">delete tdisk</button>
 </div>

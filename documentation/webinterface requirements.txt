@@ -8,13 +8,21 @@ tDisks + Physische Festplatten, USB Stiks... Übersicht
 	Detailbereich (Festplatten Performance, Festplatten verteilung, Festplatten austauschen...)
 
 Wizard
-	Später expertenmodus
+	Aufbau: neue tdisk:
+		screen1: verfügbare devices (mit drag+drop)
+			 [häckchen (ausfallsicher?)]
+			 Bennenung
+			 Abschlussschirm - auf detailseite springen.
+		
+	Später expertenmodus:	welcher bereich ist auf welcher festplatte gespeichert.
 	Übersicht alle Festplatten zum hinzufügen
 	Empfohlene Konfiguration (Information kommt vom Treiber)
 	Redundanz auswählen
 	Vorerst nur Empfohlene Konfiguration möglich - Erweiterte Optionen später
 
 Nächste Schritte
+
+	detailseite: speicher frei
 
 Plugins
 Benutzerverwaltung

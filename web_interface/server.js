@@ -44,90 +44,34 @@ app.use(express.static(__dirname + '/webinterface'));
 
 app.get("/request/control/:command*", function(req, res, next){
 	var command = req.params.command;
-	log.debug("Control request: " + command + " (" + req.params[0] + ")");
-	next();
-});
+	var request = req.params[0];
+	if(request != null && request != "" && request[0] == "/")request = request.substring(1);
+	var args = request.split("/");
+	log.debug("Control request: " + command + " (" + request + "), " + args.length);
 
-app.get("/request/control/:command/", function(req, res){
-    var command = req.params.command;
-	td.callControlBackend(command, [], function(result){
+	td.callControlBackend(command, args, function(result){
 		res.json(result);
 	});
 });
-
-app.get("/request/control/:command/:arg1", function(req, res){
-    var command = req.params.command;
-	var arg1 = req.params.arg1;
-	td.callControlBackend(command, [ arg1 ], function(result){
-		res.json(result);
-	});
-});
-
-app.get("/request/control/:command/:arg1/:arg2", function(req, res){
-    var command = req.params.command;
-	var arg1 = req.params.arg1;
-	var arg2 = req.params.arg2;
-	td.callControlBackend(command, [ arg1, arg2 ], function(result){
-		res.json(result);
-	});
-});
-
-app.get("/request/control/:command/:arg1/:arg2:arg3", function(req, res){
-    var command = req.params.command;
-	var arg1 = req.params.arg1;
-	var arg2 = req.params.arg2;
-	var arg2 = req.params.arg3;
-	td.callBackend(command, [ arg1, arg2, arg3 ], function(result){
-		res.json(result);
-	});
-});
-
 
 
 
 app.get("/request/tdisk/:tdisk/:command*", function(req, res, next){
 	var tdisk = req.params.tdisk;
 	var command = req.params.command;
-	log.debug("tDisk " + tdisk + " request: " + command + " (" + req.params[0] + ")");
-	next();
-});
+	var request = req.params[0];
+	if(request != null && request != "" && request[0] == "/")request = request.substring(1);
+	var args = request.split("/");
+	log.debug("tDisk " + tdisk + " request: " + command + " (" + request + "), " + args.length);
 
-app.get("/request/tdisk/:tdisk/:command", function(req, res, next){
-	var tdisk = req.params.tdisk;
-	var command = req.params.command;
-	td.callTDiskBackend(command, tdisk, [], function(result){
+	td.callTDiskBackend(command, tdisk, args, function(result){
 		res.json(result);
 	});
 });
 
-app.get("/request/tdisk/:tdisk/:command/:arg1", function(req, res, next){
-	var tdisk = req.params.tdisk;
-	var command = req.params.command;
-	var arg1 = req.params.arg1;
-	td.callTDiskBackend(command, tdisk, [ arg1 ], function(result){
-		res.json(result);
-	});
-});
-
-app.get("/request/tdisk/:tdisk/:command/:arg1/:arg2", function(req, res, next){
-	var tdisk = req.params.tdisk;
-	var command = req.params.command;
-	var arg1 = req.params.arg1;
-	var arg2 = req.params.arg2;
-	td.callTDiskBackend(command, tdisk, [ arg1, arg2 ], function(result){
-		res.json(result);
-	});
-});
-
-app.get("/request/tdisk/:tdisk/:command/:arg1/:arg2/:arg3", function(req, res, next){
-	var tdisk = req.params.tdisk;
-	var command = req.params.command;
-	var arg1 = req.params.arg1;
-	var arg2 = req.params.arg2;
-	var arg2 = req.params.arg3;
-	td.callTDiskBackend(command, tdisk, [ arg1, arg2, arg3 ], function(result){
-		res.json(result);
-	});
+//For the angular router
+app.all('/*', function(req, res, next) {
+    res.sendFile(__dirname + '/webinterface/index.html');
 });
 
 app.listen(8080);

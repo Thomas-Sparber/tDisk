@@ -44,9 +44,11 @@ app.use(express.static(__dirname + '/webinterface'));
 
 app.get("/request/control/:command*", function(req, res, next){
 	var command = req.params.command;
-	log.debug("Control request: " + command + " (" + req.params[0] + ")");
+	var request = req.params[0];
+	if(request != null && request != "" && request[0] == "/")request = request.substring(1);
+	var args = request.split("/");
+	log.debug("Control request: " + command + " (" + request + "), " + args.length);
 
-	var args = req.params[0].split("/");
 	td.callControlBackend(command, args, function(result){
 		res.json(result);
 	});
@@ -57,9 +59,11 @@ app.get("/request/control/:command*", function(req, res, next){
 app.get("/request/tdisk/:tdisk/:command*", function(req, res, next){
 	var tdisk = req.params.tdisk;
 	var command = req.params.command;
-	log.debug("tDisk " + tdisk + " request: " + command + " (" + req.params[0] + ")");
+	var request = req.params[0];
+	if(request != null && request != "" && request[0] == "/")request = request.substring(1);
+	var args = request.split("/");
+	log.debug("tDisk " + tdisk + " request: " + command + " (" + request + "), " + args.length);
 
-	var args = req.params[0].split("/");
 	td.callTDiskBackend(command, tdisk, args, function(result){
 		res.json(result);
 	});

@@ -26,5 +26,9 @@ Nächste Schritte
 
 Plugins
 Benutzerverwaltung
+
+Verbindung/Netzwerkfreigabe
+	usb
+	lan/wlan	-> im webinterface neuer service (für prototyp: lan, automatisch als service)
 Mehrsprachig
 Wizard erweitere Funktionen

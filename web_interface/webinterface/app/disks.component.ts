@@ -49,7 +49,7 @@ export class DisksComponent implements OnInit {
                        error =>  this.errorMessage = <any>error);
   }*/
 	newDisk() {
-		this._router.navigate('NewDisk');
+		this._router.navigate(['NewDisk']);
 	}
   
 }

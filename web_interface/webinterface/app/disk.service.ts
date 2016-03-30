@@ -1,3 +1,4 @@
+import {Device} from './device';
 import {Disk} from './disk';
 import {Injectable} from 'angular2/core';
 import {DISKS} from './mock-disks';
@@ -35,4 +36,13 @@ export class DiskService {
             .catch(this.handleError);	  
     }
 
+    getDevices() {
+        return this.http.get('/app/fakedata.json')
+            .map(res => <Device[]>res.json())
+            .catch(this.handleError);
+    }
+
+    createDisk(name: string, blocksize: number, devices: string[]) {
+        return this.http.get('/request/control/create/' + name + '/' + blocksize + '/' + devices.join('/'));
+    }
 }

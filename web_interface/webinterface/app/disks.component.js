@@ -1,6 +1,4 @@
-System.register(['angular2/core', './disk-detail.component', './disk.service', 'angular2/router', 'angular2/http'], function(exports_1, context_1) {
-    "use strict";
-    var __moduleName = context_1 && context_1.id;
+System.register(['angular2/core', './disk-detail.component', './disk.service', 'angular2/router', 'angular2/http'], function(exports_1) {
     var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
         var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
         if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
@@ -50,13 +48,16 @@ System.register(['angular2/core', './disk-detail.component', './disk.service', '
                     var link = ['DiskDetail', { minornumber: disk.minornumber }]; //set a route link parameters array
                     this._router.navigate(link); //pass the array to the router's navigate method.
                 };
-                DisksComponent.prototype.addDisk = function (name) {
-                    var _this = this;
-                    if (!name) {
-                        return;
-                    }
+                /*
+                     addDisk (name: string) {
+                    if (!name) {return;}
                     this._diskService.addDisk(name)
-                        .subscribe(function (disk) { return _this.disks.push(disk); }, function (error) { return _this.errorMessage = error; });
+                                     .subscribe(
+                                       disk  => this.disks.push(disk),
+                                       error =>  this.errorMessage = <any>error);
+                  }*/
+                DisksComponent.prototype.newDisk = function () {
+                    this._router.navigate('NewDisk');
                 };
                 DisksComponent = __decorate([
                     core_1.Component({
@@ -69,7 +70,7 @@ System.register(['angular2/core', './disk-detail.component', './disk.service', '
                     __metadata('design:paramtypes', [router_1.Router, disk_service_1.DiskService])
                 ], DisksComponent);
                 return DisksComponent;
-            }());
+            })();
             exports_1("DisksComponent", DisksComponent);
         }
     }

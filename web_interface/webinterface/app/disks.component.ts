@@ -40,12 +40,16 @@ export class DisksComponent implements OnInit {
 		let link = ['DiskDetail', {minornumber: disk.minornumber}];	//set a route link parameters array
 		this._router.navigate(link);				                //pass the array to the router's navigate method.
 	}
-
+/*
 	 addDisk (name: string) {
     if (!name) {return;}
     this._diskService.addDisk(name)
                      .subscribe(
                        disk  => this.disks.push(disk),
                        error =>  this.errorMessage = <any>error);
-  }
+  }*/
+	newDisk() {
+		this._router.navigate('NewDisk');
+	}
+  
 }

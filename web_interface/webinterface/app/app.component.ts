@@ -1,3 +1,4 @@
+import	{NewDisk}				from	'./newdisk';
 import	{Component}				from	'angular2/core';
 import	{DiskService}			from	'./disk.service';
 import	{DisksComponent}		from	'./disks.component';
@@ -27,14 +28,22 @@ import	{RouteConfig, ROUTER_DIRECTIVES, ROUTER_PROVIDERS} from 'angular2/router'
 	{
 		path: '/dummy',
 		name: 'Dummy',
-		component: DummyComponent,
+		component: DummyComponent
 	},
 	
 	{
         path: '/detail/:minornumber',			//colon (:) in path indicates that :id is a placeholder (filled with a specific disk id when navigating to DiskDetailComponent.
 		name: 'DiskDetail',
 		component: DiskDetailComponent
+	},
+	
+		{
+		path: '/newdisk',
+		name: 'NewDisk',
+		component: NewDisk
 	}
+	
+	
 ])
 
 

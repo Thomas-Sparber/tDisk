@@ -385,17 +385,12 @@ function callControlBackend(command, args, callback){
 			var result = [];
 			var wait = [];
 			tDisks.forEach(function(tDisk){
-				var r = {
-					minornumber: tDisk.minornumber,
-					path: tDisk.name,
-					size: tDisk.size
-				};
 				var loaded = new module.exports.tDisk({ minornumber: tDisk.minornumber });
 				loaded.load(function(){
-					r.name = loaded.name;
+					tDisk.name = loaded.name;
 				});
 				wait.push(loaded);
-				result.push(r);
+				result.push(tDisk);
 			});
 			module.exports.waitFor(wait, function(){
 				callback(result);
@@ -423,36 +418,28 @@ function callTDiskBackend(command, tdisk, args, callback){
 				return;
 			}
 			var wait = [];
-			var result = {
-				minornumber: tDisk.minornumber,
-				path: tDisk.name,
-				size: tDisk.size,
-				internal_devices: []
-			};
 			var loaded = new module.exports.tDisk({ minornumber: tDisk.minornumber });
 			loaded.load(function(){
-				result.name = loaded.name;
+				tDisk.name = loaded.name;
 			});
 			wait.push(loaded);
+			tDisk.internal_devices = [];
 			var w = callBackend([ "get_internal_devices_count", tDisk.minornumber ], function(devicesCount){
 				for(var device = 1; device <= devicesCount; device++){
 					var newW = callBackend([ "get_device_info", tDisk.minornumber, device ], function(info){
 						if(!(info instanceof Object)){
-							console.log("Internal device info is not an object as expected: ", typeof(tDisk));
+							console.log("Internal device info is not an object as expected: " + typeof(info) + ": " + info);
 							return;
 						}
-						result.internal_devices.push({
-							type: info.type,
-							name: info.name,
-							performance: (info.performance.avg_read_time_cycles + info.performance.avg_write_time_cycles) / 2
-						});
+						info.performance = (info.performance.avg_read_time_cycles + info.performance.avg_write_time_cycles) / 2;
+						tDisk.internal_devices.push(info);
 					});
 					wait.push(newW);
 				}
 			});
 			wait.push(w);
 			module.exports.waitFor(wait, function(){
-				callback(result);
+				callback(tDisk);
 				waitObject.processing = false;
 			});
 		});
@@ -471,8 +458,15 @@ function callBackend(args, callback){
 		if(error || stderr != "")log.error("tDisk backend reported: " + stderr);
 
 		try{
+			stdout = stdout
+						.replace("\/n\g", "\\n")
+						.replace("\/r\g", "\\r")
+						.replace("\/t\g", "\\t")
+						.replace("\/f\g", "\\f");
+
 			callback(JSON.parse(stdout));
 		}catch(e){
+			log.debug("Backend didn't report an object. Reason: " + e + ".");
 			callback(stdout);
 		}
 		waitObject.processing = false;

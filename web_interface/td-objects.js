@@ -407,7 +407,7 @@ function callControlBackend(command, args, callback){
 			else newArgs.push(arg);
 		});
 		return callBackend(newArgs, function(result){
-			var newDisk = new module.exports.tDisk({ minornumber: tDisk.minornumber, name: name });
+			var newDisk = new module.exports.tDisk({ minornumber: 1, name: name });
 			newDisk.save(function(){
 				callback(result);
 			});

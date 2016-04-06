@@ -1,6 +1,4 @@
-System.register(['angular2/core', './disk.service', 'angular2/router'], function(exports_1, context_1) {
-    "use strict";
-    var __moduleName = context_1 && context_1.id;
+System.register(['angular2/core', './disk.service', 'angular2/router'], function(exports_1) {
     var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
         var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
         if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
@@ -30,6 +28,7 @@ System.register(['angular2/core', './disk.service', 'angular2/router'], function
                     this._diskService = _diskService;
                     this.blocksize = 16384;
                     this.selecteddevices = [];
+                    this.hide = true;
                 }
                 NewDisk.prototype.ngOnInit = function () {
                     this.getDevices();
@@ -52,7 +51,12 @@ System.register(['angular2/core', './disk.service', 'angular2/router'], function
                     this._diskService.createDisk(this.name, this.blocksize, this.selecteddevices.map(function (device) { return encodeURIComponent(device.path); })).subscribe();
                 };
                 NewDisk.prototype.SelectDevice = function (device) {
-                    this.selecteddevices.push(device);
+                    //if device != zugeordnet, dann zuordnbar..?
+                    this.selecteddevices.push(device),
+                        //oder hier direkt das device rausl�schen?
+                        //this.devices.(hide)
+                        this.hide = !this.hide;
+                    this.devices.filter();
                 };
                 NewDisk = __decorate([
                     core_1.Component({
@@ -63,7 +67,7 @@ System.register(['angular2/core', './disk.service', 'angular2/router'], function
                     __metadata('design:paramtypes', [router_1.Router, disk_service_1.DiskService])
                 ], NewDisk);
                 return NewDisk;
-            }());
+            })();
             exports_1("NewDisk", NewDisk);
         }
     }

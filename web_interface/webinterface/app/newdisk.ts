@@ -1,10 +1,9 @@
-import {Component, OnInit}		from	'angular2/core';
+import {Component, OnInit, View}		from	'angular2/core';
 import {Disk}					from	'./disk';
 import {DiskService}			from	'./disk.service';
 import {Router}				    from	'angular2/router';
 import {HTTP_PROVIDERS}		    from	'angular2/http';
 import {Device}					from	'./device';
-
 
 @Component({
 	//selector:'newdisk'
@@ -21,7 +20,7 @@ export class NewDisk implements OnInit{
     name: string;
     blocksize: number = 16384;
     selecteddevices: Device[] = [];
-
+	hide: bool = true;
    
     constructor(
         private _router: Router,
@@ -52,8 +51,12 @@ export class NewDisk implements OnInit{
     }
 
     SelectDevice(device: Device) {
-        this.selecteddevices.push(device)
-
+	//if device != zugeordnet, dann zuordnbar..?
+        this.selecteddevices.push(device),
+		//oder hier direkt das device rauslöschen?
+		//this.devices.(hide)
+		this.hide = !this.hide
+		this.devices.filter()
     }
     
 }

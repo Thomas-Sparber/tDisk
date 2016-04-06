@@ -8,7 +8,7 @@
 #ifndef BACKENDEXCEPTION_HPP
 #define BACKENDEXCEPTION_HPP
 
-#include <utils.hpp>
+#include <tdiskexception.hpp>
 
 namespace td
 {
@@ -16,9 +16,8 @@ namespace td
 /**
   * A BackendException is thrown whenever an error
   * occured in parsing or executing a backend command
-  * @param what: Contains details about the exception
  **/
-struct BackendException
+struct BackendException : public tDiskException
 {
 
 	/**
@@ -27,13 +26,8 @@ struct BackendException
 	 **/
 	template <class ...T>
 	BackendException(T ...t) :
-		what(td::utils::concat(t...))
+		tDiskException(t...)
 	{}
-
-	/**
-	  * The details message of the BackendException
-	 **/
-	std::string what;
 
 }; //end class BackendException
 

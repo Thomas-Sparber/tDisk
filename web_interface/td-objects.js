@@ -455,8 +455,6 @@ function callBackend(args, callback){
 	args.forEach(function(arg){ newArgs.push(arg); });
 	log.debug("Executing " + backendPath + " " + newArgs);
 	child_process.execFile(backendPath, newArgs, function(error, stdout, stderr){
-		if(error || stderr != "")log.error("tDisk backend reported: " + stderr);
-
 		try{
 			stdout = stdout
 						.replace("\/n\g", "\\n")
@@ -464,7 +462,15 @@ function callBackend(args, callback){
 						.replace("\/t\g", "\\t")
 						.replace("\/f\g", "\\f");
 
-			callback(JSON.parse(stdout));
+			var parsed = JSON.parse(stdout);
+
+			if(parsed.errors != "")log.error("tDisk backend reported: " + parsed.errors);
+			if(parsed.warnings != "")log.warning("tDisk backend reported: " + parsed.warnings);
+			if(parsed.messages != "")log.info("tDisk backend reported: " + parsed.messages);
+			
+
+			if(parsed.result != null)callback(parsed.result);
+			else callback(parsed);
 		}catch(e){
 			log.debug("Backend didn't report an object. Reason: " + e + ".");
 			callback(stdout);

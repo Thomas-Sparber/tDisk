@@ -1,4 +1,6 @@
-System.register(['angular2/core', './disk.service', 'angular2/router'], function(exports_1) {
+System.register(['angular2/core', './disk.service', 'angular2/router'], function(exports_1, context_1) {
+    "use strict";
+    var __moduleName = context_1 && context_1.id;
     var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
         var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
         if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
@@ -48,15 +50,19 @@ System.register(['angular2/core', './disk.service', 'angular2/router'], function
                     let devicestosave: string[];
                     this.selecteddevices.forEach(device => devicestosave.push(device.path));
                     //this._diskService.createDisk(this.name, this.blocksize, devicestosave);*/
-                    this._diskService.createDisk(this.name, this.blocksize, this.selecteddevices.map(function (device) { return encodeURIComponent(device.path); })).subscribe();
+                    var _this = this;
+                    this._diskService.createDisk(this.name, this.blocksize, this.selecteddevices.map(function (device) { return encodeURIComponent(device.path); })).subscribe(function (minornumber) {
+                        _this._router.navigate(['DiskDetail', { minornumber: minornumber }]);
+                    });
                 };
                 NewDisk.prototype.SelectDevice = function (device) {
-                    //if device != zugeordnet, dann zuordnbar..?
                     this.selecteddevices.push(device),
-                        //oder hier direkt das device rausl�schen?
-                        //this.devices.(hide)
-                        this.hide = !this.hide;
-                    this.devices.filter();
+                        this.devices = this.devices.filter(function (d) { return d != device; }); //filter (=einblend)function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
+                };
+                NewDisk.prototype.DeselectDevice = function (device) {
+                    this.devices.push(device),
+                        //filter(d .. device elemente => vergleichen. Nimm alle devices die != dem aktuell angeklickten sind
+                        this.selecteddevices = this.selecteddevices.filter(function (d) { return d != device; }); //filter function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
                 };
                 NewDisk = __decorate([
                     core_1.Component({
@@ -67,7 +73,7 @@ System.register(['angular2/core', './disk.service', 'angular2/router'], function
                     __metadata('design:paramtypes', [router_1.Router, disk_service_1.DiskService])
                 ], NewDisk);
                 return NewDisk;
-            })();
+            }());
             exports_1("NewDisk", NewDisk);
         }
     }

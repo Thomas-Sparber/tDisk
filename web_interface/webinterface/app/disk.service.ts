@@ -34,12 +34,14 @@ export class DiskService {
     }
 
     getDevices() {
-        return this.http.get('/app/fakedata.json')
+        return this.http.get('/request/control/get_devices')
             .map(res => <Device[]>res.json())
             .catch(this.handleError);
     }
 
     createDisk(name: string, blocksize: number, devices: string[]) {
-        return this.http.get('/request/control/create/' + name + '/' + blocksize + '/' + devices.join('/'));
+        return this.http.get('/request/control/create/' + name + '/' + blocksize + '/' + devices.join('/'))
+            .map(res => <number>res.json())
+            .catch(this.handleError);
     }
 }

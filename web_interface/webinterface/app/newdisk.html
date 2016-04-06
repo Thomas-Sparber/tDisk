@@ -1,7 +1,7 @@
 <h3>Add new tDisk</h3>
 <div><label>Available Devices: </label>
 	<ul>
-        <li *ngFor="#device of devices" (click)="SelectDevice(device)"><div *ngIf="hide">{{device.name}} {{device.size}}</div></li>
+        <li *ngFor="#device of devices" (click)="SelectDevice(device)">{{device.name}} {{device.size}}</li>
 	</ul>
 </div>
 	<div>
@@ -9,10 +9,9 @@
 		<div><input [(ngModel)]="name" placeholder="name"></div>
 	</div>
 <ul>
-    <li *ngFor="#device of selecteddevices">{{device.name}}
+    <li *ngFor="#device of selecteddevices" (click)="DeselectDevice(device)">{{device.name}} {{device.size}}
         
     </li>
 
 </ul>
-<div *ngIf="hide">hallo</div>
 <button (click)="Save()">Create new tDisk</button>

@@ -42,12 +42,26 @@ ug.load(function(){
 
 app.use(express.static(__dirname + '/webinterface'));
 
+function getDecodedArgs(url, lastUnused){
+	var allArgs = url.split("/");
+	var args = [];
+	var found = false;
+
+	allArgs.forEach(function(arg){
+		if(!found){
+			if(arg == lastUnused)found = true;
+		}else{
+			args.push(unescape(arg));
+		}
+	});
+
+	return args;
+}
+
 app.get("/request/control/:command*", function(req, res, next){
 	var command = req.params.command;
-	var request = req.params[0];
-	if(request != null && request != "" && request[0] == "/")request = request.substring(1);
-	var args = request.split("/");
-	log.debug("Control request: " + command + " (" + request + "), " + args.length);
+	var args = getDecodedArgs(req.url, command);
+	log.debug("Control request: " + command + " (" + args.join(",") + "), " + args.length);
 
 	td.callControlBackend(command, args, function(result){
 		res.json(result);
@@ -59,10 +73,8 @@ app.get("/request/control/:command*", function(req, res, next){
 app.get("/request/tdisk/:tdisk/:command*", function(req, res, next){
 	var tdisk = req.params.tdisk;
 	var command = req.params.command;
-	var request = req.params[0];
-	if(request != null && request != "" && request[0] == "/")request = request.substring(1);
-	var args = request.split("/");
-	log.debug("tDisk " + tdisk + " request: " + command + " (" + request + "), " + args.length);
+	var args = getDecodedArgs(req.url, command);
+	log.debug("tDisk " + tdisk + " request: " + command + " (" + args.join(",") + "), " + args.length);
 
 	td.callTDiskBackend(command, tdisk, args, function(result){
 		res.send(result);

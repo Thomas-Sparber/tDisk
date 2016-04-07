@@ -9,6 +9,8 @@ var config = require("./configuration.json");
 var log = require("loglevel");
 var fs = require("fs");
 var child_process = require('child_process');
+var PImage = require('pureimage');
+var streams = require('memory-streams');
 
 module.exports.waitFor = db.waitFor;
 
@@ -444,9 +446,26 @@ function callTDiskBackend(command, tdisk, args, callback){
 			});
 		});
 		return waitObject;
+	case "sector_image":
+		getSectorImage(tdisk, args, callback);
+		break;
 	default:
 		return callBackend(newArgs, callback);
 	}
+}
+
+function getSectorImage(tdisk, args, callback){
+	callBackend([ "get_all_sector_indices", tdisk ], function(sectors){
+		var img1 = PImage.make(100,50);
+		var ctx = img1.getContext('2d');
+		//ctx.setFillStyleRGBA(255,0,0, 0.5);
+		//ctx.fillRect(0,0,100,100);
+		
+		var out = new streams.WritableStream();
+		PImage.encodeJPEG(img1, out, function(err) {
+			callback('<img width="60" height=60" src="data:image/jpg;base64,' + new Buffer(out.toString()).toString("base64") + '" />');
+		});
+	});
 }
 
 function callBackend(args, callback){
@@ -455,7 +474,7 @@ function callBackend(args, callback){
 	args.forEach(function(arg){ newArgs.push(arg); });
 	log.debug("Executing " + backendPath + " " + newArgs);
 	child_process.execFile(backendPath, newArgs, function(error, stdout, stderr){
-		try{
+		//try{
 			stdout = stdout
 						.replace("\/n\g", "\\n")
 						.replace("\/r\g", "\\r")
@@ -471,10 +490,10 @@ function callBackend(args, callback){
 
 			if(parsed.result != null)callback(parsed.result);
 			else callback(parsed);
-		}catch(e){
-			log.debug("Backend didn't report an object. Reason: " + e + ".");
-			callback(stdout);
-		}
+		//}catch(e){
+		//	log.debug("Backend didn't report an object. Reason: " + e + ".");
+		//	callback(stdout);
+		//}
 		waitObject.processing = false;
 	});
 	return waitObject;

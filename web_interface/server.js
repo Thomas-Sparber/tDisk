@@ -65,7 +65,7 @@ app.get("/request/tdisk/:tdisk/:command*", function(req, res, next){
 	log.debug("tDisk " + tdisk + " request: " + command + " (" + request + "), " + args.length);
 
 	td.callTDiskBackend(command, tdisk, args, function(result){
-		res.json(result);
+		res.send(result);
 	});
 });
 

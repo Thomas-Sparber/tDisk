@@ -1,10 +1,9 @@
-import {Component, OnInit}		from	'angular2/core';
+import {Component, OnInit, View}		from	'angular2/core';
 import {Disk}					from	'./disk';
 import {DiskService}			from	'./disk.service';
 import {Router}				    from	'angular2/router';
 import {HTTP_PROVIDERS}		    from	'angular2/http';
 import {Device}					from	'./device';
-
 
 @Component({
 	//selector:'newdisk'
@@ -21,7 +20,7 @@ export class NewDisk implements OnInit{
     name: string;
     blocksize: number = 16384;
     selecteddevices: Device[] = [];
-
+	hide: boolean = true;
    
     constructor(
         private _router: Router,
@@ -47,13 +46,20 @@ export class NewDisk implements OnInit{
         this.selecteddevices.forEach(device => devicestosave.push(device.path));
         //this._diskService.createDisk(this.name, this.blocksize, devicestosave);*/
 
-        this._diskService.createDisk(this.name, this.blocksize, this.selecteddevices.map(device => encodeURIComponent(device.path))).subscribe();
+        this._diskService.createDisk(this.name, this.blocksize, this.selecteddevices.map(device => encodeURIComponent(device.path))).subscribe(minornumber => {
+                this._router.navigate(['DiskDetail', { minornumber: minornumber }]);
+            });
 
     }
 
-    SelectDevice(device: Device) {
-        this.selecteddevices.push(device)
-
+    SelectDevice(device:Device) {
+        this.selecteddevices.push(device),
+        this.devices = this.devices.filter(d => d != device);   //filter (=einblend)function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
     }
-    
+
+    DeselectDevice(device: Device) {
+        this.devices.push(device),
+                                                       //filter(d .. device elemente => vergleichen. Nimm alle devices die != dem aktuell angeklickten sind
+            this.selecteddevices = this.selecteddevices.filter(d => d != device);   //filter function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
+    }    
 }

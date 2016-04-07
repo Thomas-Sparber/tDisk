@@ -9,7 +9,7 @@
 		<div><input [(ngModel)]="name" placeholder="name"></div>
 	</div>
 <ul>
-    <li *ngFor="#device of selecteddevices">{{device.name}}
+    <li *ngFor="#device of selecteddevices" (click)="DeselectDevice(device)">{{device.name}} {{device.size}}
         
     </li>
 

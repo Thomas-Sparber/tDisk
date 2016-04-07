@@ -30,6 +30,7 @@ System.register(['angular2/core', './disk.service', 'angular2/router'], function
                     this._diskService = _diskService;
                     this.blocksize = 16384;
                     this.selecteddevices = [];
+                    this.hide = true;
                 }
                 NewDisk.prototype.ngOnInit = function () {
                     this.getDevices();
@@ -49,10 +50,19 @@ System.register(['angular2/core', './disk.service', 'angular2/router'], function
                     let devicestosave: string[];
                     this.selecteddevices.forEach(device => devicestosave.push(device.path));
                     //this._diskService.createDisk(this.name, this.blocksize, devicestosave);*/
-                    this._diskService.createDisk(this.name, this.blocksize, this.selecteddevices.map(function (device) { return encodeURIComponent(device.path); })).subscribe();
+                    var _this = this;
+                    this._diskService.createDisk(this.name, this.blocksize, this.selecteddevices.map(function (device) { return encodeURIComponent(device.path); })).subscribe(function (minornumber) {
+                        _this._router.navigate(['DiskDetail', { minornumber: minornumber }]);
+                    });
                 };
                 NewDisk.prototype.SelectDevice = function (device) {
-                    this.selecteddevices.push(device);
+                    this.selecteddevices.push(device),
+                        this.devices = this.devices.filter(function (d) { return d != device; }); //filter (=einblend)function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
+                };
+                NewDisk.prototype.DeselectDevice = function (device) {
+                    this.devices.push(device),
+                        //filter(d .. device elemente => vergleichen. Nimm alle devices die != dem aktuell angeklickten sind
+                        this.selecteddevices = this.selecteddevices.filter(function (d) { return d != device; }); //filter function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
                 };
                 NewDisk = __decorate([
                     core_1.Component({

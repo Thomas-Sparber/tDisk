@@ -400,6 +400,20 @@ function callControlBackend(command, args, callback){
 			});
 		});
 		return waitObject;
+	case "create":
+		var newArgs = [ command ];
+		var name = args[0];
+		var first = true;
+		args.forEach(function(arg){
+			if(first)first = false;
+			else newArgs.push(arg);
+		});
+		return callBackend(newArgs, function(result){
+			var newDisk = new module.exports.tDisk({ minornumber: 1, name: name });
+			newDisk.save(function(){
+				callback(1);
+			});
+		});
 	default:
 		return callBackend(newArgs, callback);
 	}

@@ -41,8 +41,6 @@ System.register(['angular2/core', 'angular2/http', 'rxjs/Observable'], function(
                     return this.http.get('/request/tdisk/' + minornumber + '/get_tdisk')
                         .map(function (res) { return res.json(); })
                         .catch(this.handleError);
-                    //return Promise.resolve(DISKS).then(
-                    //disks => disks.filter(disk => disk.id === id)[0]
                 };
                 DiskService.prototype.deleteDisk = function (minornumber) {
                     return this.http.get('/request/control/remove/' + minornumber)
@@ -50,12 +48,14 @@ System.register(['angular2/core', 'angular2/http', 'rxjs/Observable'], function(
                         .catch(this.handleError);
                 };
                 DiskService.prototype.getDevices = function () {
-                    return this.http.get('/app/fakedata.json')
+                    return this.http.get('/request/control/get_devices')
                         .map(function (res) { return res.json(); })
                         .catch(this.handleError);
                 };
                 DiskService.prototype.createDisk = function (name, blocksize, devices) {
-                    return this.http.get('/request/control/create/' + name + '/' + blocksize + '/' + devices.join('/'));
+                    return this.http.get('/request/control/create/' + name + '/' + blocksize + '/' + devices.join('/'))
+                        .map(function (res) { return res.json(); })
+                        .catch(this.handleError);
                 };
                 DiskService = __decorate([
                     core_1.Injectable(), 

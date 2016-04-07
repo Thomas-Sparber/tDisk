@@ -1,11 +1,10 @@
 import {Device} from './device';
 import {Disk} from './disk';
 import {Injectable} from 'angular2/core';
-import {DISKS} from './mock-disks';
 import {Http, Response} from 'angular2/http';
 import {Observable}     from 'rxjs/Observable'
 
-@Injectable() //atm empty ;) best practise to add decorator anyway
+@Injectable()
 export class DiskService {
 
     constructor(private http: Http) { }
@@ -26,8 +25,6 @@ export class DiskService {
         return this.http.get('/request/tdisk/' + minornumber + '/get_tdisk')
             .map(res => <Disk>res.json())
             .catch(this.handleError);	
-        //return Promise.resolve(DISKS).then(
-        //disks => disks.filter(disk => disk.id === id)[0]
     }
 
     deleteDisk(minornumber: number) {
@@ -37,12 +34,14 @@ export class DiskService {
     }
 
     getDevices() {
-        return this.http.get('/app/fakedata.json')
+        return this.http.get('/request/control/get_devices')
             .map(res => <Device[]>res.json())
             .catch(this.handleError);
     }
 
     createDisk(name: string, blocksize: number, devices: string[]) {
-        return this.http.get('/request/control/create/' + name + '/' + blocksize + '/' + devices.join('/'));
+        return this.http.get('/request/control/create/' + name + '/' + blocksize + '/' + devices.join('/'))
+            .map(res => <number>res.json())
+            .catch(this.handleError);
     }
 }

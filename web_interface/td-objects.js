@@ -470,14 +470,118 @@ function callTDiskBackend(command, tdisk, args, callback){
 
 function getSectorImage(tdisk, args, callback){
 	callBackend([ "get_all_sector_indices", tdisk ], function(sectors){
-		var img1 = PImage.make(100,50);
+		var width = 1000;
+		var height = 100;
+	
+		var img1 = PImage.make(width, height);
 		var ctx = img1.getContext('2d');
-		//ctx.setFillStyleRGBA(255,0,0, 0.5);
-		//ctx.fillRect(0,0,100,100);
+		
+		ctx._fillColor = "0xFFFFFFFF";
+		ctx.fillRect(0, 0, width-1, height-1);
+		
+		var createDiskColor = function(num, colors){
+			switch(num){
+			case 0: return { r: 255, g:   0, b:   0 };
+			case 1: return { r:   0, g: 255, b:   0 };
+			case 2: return { r:   0, g:   0, b: 255 };
+			}
+		};
+		
+		var lowAccessColor =  { r: 0,   g: 100, b:  0 };
+		var highAccessColor = { r: 255, g:   0, b:  0 };
+		var noDiskColor =     { r:  50, g:  50, b: 50 };
+		var diskColors = [];
+		var sectorsCount = sectors.length;
+		var sectorsCountUsed = 0;
+		var maxAccessCount = 0;
+		var b = new Buffer(4);
+		sectors.forEach(function(sector){
+			if(sector.physical_sector.access_count > maxAccessCount)maxAccessCount = sector.physical_sector.access_count;
+			if(sector.physical_sector.disk != 0 && sector.logical_sector > sectorsCountUsed)sectorsCountUsed = sector.logical_sector;
+			while(sector.physical_sector.disk > diskColors.length)diskColors.push(createDiskColor(diskColors.length, diskColors));
+		});
+		
+		var functions = {
+			access_count: function(sector){
+				var x = parseInt(sector.logical_sector * width / sectorsCount);
+				var acc = sector.physical_sector.access_count / maxAccessCount;
+				
+				if(sector.physical_sector.disk == 0){
+					b[0] = noDiskColor.r;
+					b[1] = noDiskColor.g;
+					b[2] = noDiskColor.b;
+				}else{
+					b[0] = parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc);
+					b[1] = parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc);
+					b[2] = parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc);
+				}
+				b[3] = 255;
+				
+				ctx._strokeColor = "0x" + b.toString("hex");
+				
+				ctx.beginPath();
+				ctx.moveTo(x, 0);
+				ctx.lineTo(x, height);
+				ctx.stroke();
+			},
+			
+			disks: function(sector){
+				var x = parseInt(sector.logical_sector * width / sectorsCount);
+				
+				var color = diskColors[sector.physical_sector.disk-1];
+				b[0] = color.r;
+				b[1] = color.g;
+				b[2] = color.b;
+				b[3] = 255;
+				
+				ctx._strokeColor = "0x" + b.toString("hex");
+				
+				ctx.beginPath();
+				ctx.moveTo(x, 0);
+				ctx.lineTo(x, height);
+				ctx.stroke();
+			},
+			
+			access_sorted: function(sector){
+				var x = parseInt(sector.access_sorted_index * width / sectorsCount);
+				var acc = sector.physical_sector.access_count / maxAccessCount;
+				
+				if(sector.physical_sector.disk == 0){
+					b[0] = noDiskColor.r;
+					b[1] = noDiskColor.g;
+					b[2] = noDiskColor.b;
+				}else{
+					b[0] = parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc);
+					b[1] = parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc);
+					b[2] = parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc);
+				}
+				b[3] = 255;
+				
+				ctx._strokeColor = "0x" + b.toString("hex");
+				
+				ctx.beginPath();
+				ctx.moveTo(x, 0);
+				ctx.lineTo(x, height);
+				ctx.stroke();
+			}
+		};
+		
+		if(args.length == 0)args.push("access_count");
+		if(functions[args[0]] == null){
+			log.warn("Invalid image type " + args[0] + " using default: access_count");
+			args[0] = "access_count";
+		}
+		
+		sectors.forEach(function(sector){
+			functions[args[0]](sector);
+		});
+		
+		ctx._strokeColor = "0x000000FF";
+		ctx.strokeRect(0, 0, width-1, height-1);
 		
 		var out = new streams.WritableStream();
 		PImage.encodeJPEG(img1, out, function(err) {
-			callback('<img width="60" height=60" src="data:image/jpg;base64,' + new Buffer(out.toString()).toString("base64") + '" />');
+			callback('<img src="data:image/jpeg;base64,' + out.toBuffer().toString("base64") + '" />');
 		});
 	});
 }

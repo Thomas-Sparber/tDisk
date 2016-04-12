@@ -11,6 +11,8 @@ var fs = require("fs");
 var child_process = require('child_process');
 var PImage = require('pureimage');
 var streams = require('memory-streams');
+var JSONparse = require('json-parse-stream');
+var EventStream = require('event-stream');
 
 module.exports.waitFor = db.waitFor;
 
@@ -487,7 +489,7 @@ function getSectorImage(tdisk, args, callback){
 			}
 		};
 		
-		var lowAccessColor =  { r: 0,   g: 100, b:  0 };
+		var lowAccessColor =  { r: 0,   g:   0, b:  0 };
 		var highAccessColor = { r: 255, g:   0, b:  0 };
 		var noDiskColor =     { r:  50, g:  50, b: 50 };
 		var diskColors = [];
@@ -503,7 +505,7 @@ function getSectorImage(tdisk, args, callback){
 		
 		var functions = {
 			access_count: function(sector){
-				var x = parseInt(sector.logical_sector * width / sectorsCount);
+				var x = parseInt(sector.logical_sector * width / sectorsCountUsed);
 				var acc = sector.physical_sector.access_count / maxAccessCount;
 				
 				if(sector.physical_sector.disk == 0){
@@ -526,9 +528,11 @@ function getSectorImage(tdisk, args, callback){
 			},
 			
 			disks: function(sector){
-				var x = parseInt(sector.logical_sector * width / sectorsCount);
+				var x = parseInt(sector.logical_sector * width / sectorsCountUsed);
 				
-				var color = diskColors[sector.physical_sector.disk-1];
+				var color = null;
+				if(sector.physical_sector.disk == 0)color = noDiskColor;
+				else color = diskColors[sector.physical_sector.disk-1];
 				b[0] = color.r;
 				b[1] = color.g;
 				b[2] = color.b;
@@ -543,7 +547,7 @@ function getSectorImage(tdisk, args, callback){
 			},
 			
 			access_sorted: function(sector){
-				var x = parseInt(sector.access_sorted_index * width / sectorsCount);
+				var x = parseInt(sector.access_sorted_index * width / sectorsCountUsed);
 				var acc = sector.physical_sector.access_count / maxAccessCount;
 				
 				if(sector.physical_sector.disk == 0){
@@ -591,28 +595,24 @@ function callBackend(args, callback){
 	var newArgs = [ "--output-format=json" ];
 	args.forEach(function(arg){ newArgs.push(arg); });
 	log.debug("Executing " + backendPath + " " + newArgs);
-	child_process.execFile(backendPath, newArgs, function(error, stdout, stderr){
-		//try{
-			stdout = stdout
-						.replace("\/n\g", "\\n")
-						.replace("\/r\g", "\\r")
-						.replace("\/t\g", "\\t")
-						.replace("\/f\g", "\\f");
+	child_process.execFile(backendPath, newArgs, { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
+		var result = null;
 
-			var parsed = JSON.parse(stdout);
+		try{
+			result = JSON.parse(stdout);
+		}catch(e){
+			log.debug("Backend didn't report an object. Reason: " + e + ".");
+			result = stdout;
+		}
 
-			if(parsed.errors != "")log.error("tDisk backend reported: " + parsed.errors);
-			if(parsed.warnings != "")log.warning("tDisk backend reported: " + parsed.warnings);
-			if(parsed.messages != "")log.info("tDisk backend reported: " + parsed.messages);
-			
+		if(result.errors != "")log.error("tDisk backend reported: " + result.errors);
+		if(result.warnings != "")log.warn("tDisk backend reported: " + result.warnings);
+		if(result.messages != "")log.info("tDisk backend reported: " + result.messages);
 
-			if(parsed.result != null)callback(parsed.result);
-			else callback(parsed);
-		//}catch(e){
-		//	log.debug("Backend didn't report an object. Reason: " + e + ".");
-		//	callback(stdout);
-		//}
+		if(result.result != null)callback(result.result);
+		else callback(result.messages);
 		waitObject.processing = false;
 	});
+
 	return waitObject;
 }

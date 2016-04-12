@@ -1,60 +1,73 @@
+/*Layout reaktionsfähig machen*/
+/*Smartphone & Co.*/
+@media screen and (max-width: 767px) {
+	#wrapper {
+		width: auto;
+		max-width: none;
+		margin: 0 auto;
+	}
+	[class*='col-'] {
+		width: 95%;
+	}
+}
+
+/*Tablets*/
+@media screen and (min-width: 768px) and (max-width: 960px) {
+	#wrapper {
+	width: 744px;
+	max-width: none;
+	margin: 0 auto;
+	}
+	
+	.col-1 { width: 42px; }
+	.col-2 {	width: 104px; }
+	.col-3 {	width: 166px; }
+	.col-4 {	width: 228px; }
+	.col-6 {	width: 352px; }
+	.col-12 { width: 724px; }
+	
+}
+
+/*Desktops & größer*/
+@media screen and (min-width: 960px) {
+	#wrapper {
+		width:960px;
+		max-width: none;
+		margin: 0 auto;
+	}
+
+	.row {
+		clear: both;
+	}
+	
+	.col-1 { width: 60px; }
+	.col-2 {	width: 140px; }
+	.col-3 {	width: 220px; }
+	.col-4 {	width: 300px; }
+	.col-6 {	width: 460px; }
+	.col-12 { width: 940px; }
+}
+
+/*Eigenschaften für alle columns*/
 [class*='col-'] {
-  float: left;
+	margin: 10px;
+	float: left;
+	text-align: center;
+	border-width: 1.5px;
+	border-style: solid;
+	border-color: #2E11D4;
+    border-radius: 12.5px;	
 }
-*, *:after, *:before {
-    -webkit-box-sizing: border-box;
-    -moz-box-sizing: border-box;
-    box-sizing: border-box;
-}
-h3 {
-  text-align: center; margin-bottom: 0;
-}
-[class*='col-'] {
-  padding-right: 20px;
-  padding-bottom: 20px;
-}
-[class*='col-']:last-of-type {
-  padding-right: 0;
-}
-.grid {
-  margin: 0;
-}
-.col-1-4 {
-  width: 25%;
-}
-.module {
-    padding: 20px;
-    text-align: center;
-    color: #eee;
-    max-height: 120px;
-    min-width: 120px;
-    background-color: #607D8B;
-    border-radius: 2px;
-}
-h4 {
-  position: relative;
-}
-.module:hover {
+
+[class*='col-']:hover {
   background-color: #EEE;
   cursor: pointer;
   color: #607d8b;
 }
-.grid-pad {
-  padding: 10px 0;
+
+
+
+h3 {
+  text-align: center; margin-bottom: 0;
 }
-.grid-pad > [class*='col-']:last-of-type {
-  padding-right: 20px;
-}
-@media (max-width: 600px) {
-    .module {
-      font-size: 10px;
-      max-height: 75px; }
-}
-@media (max-width: 1024px) {
-    .grid {
-      margin: 0;
-    }
-    .module {
-      min-width: 60px;
-    }
-}
+

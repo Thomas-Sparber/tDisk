@@ -11,8 +11,6 @@ var fs = require("fs");
 var child_process = require('child_process');
 var PImage = require('pureimage');
 var streams = require('memory-streams');
-var JSONparse = require('json-parse-stream');
-var EventStream = require('event-stream');
 
 module.exports.waitFor = db.waitFor;
 

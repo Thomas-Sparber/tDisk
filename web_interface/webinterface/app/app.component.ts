@@ -23,7 +23,7 @@ import	{RouteConfig, ROUTER_DIRECTIVES, ROUTER_PROVIDERS} from 'angular2/router'
 		path: '/disks',
 		name: 'Disks',
 		component: DisksComponent,
-		//useAsDefault: true
+		useAsDefault: true
 	},
 	{
 		path: '/dummy',

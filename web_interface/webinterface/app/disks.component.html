@@ -1,22 +1,15 @@
-<!--
-        <h2>Current tDisks</h2>
-        <ul class="disks">
-          <li *ngFor="#disk of disks"
-            (click)="onSelect(disk)">
-            <span class="badge">{{disk.id}}</span> {{disk.name}}
-          </li>
-        </ul>
-		<disk-detail [disk]="selectedDisk"></disk-detail>-->	
-		
 <h3>My tDisks</h3>
-<div class="grid grid-pad">
-  <div *ngFor="#disk of disks" (click)="gotoDetail(disk)" class="col-1-4" >
-    <div class="module disk">
-      <h4>{{disk.name}}</h4>
-    </div>
-  </div>
-    <button class="col-1-4" (click)="newDisk()">
-    New tDisk
-  </button>
-</div>	
+<div id="wrapper">
+	<div class="row">
+	  <div *ngFor="#disk of disks" (click)="gotoDetail(disk)" class="col-3" >
+		  <h4>{{disk.name}}</h4>
+	  </div>
+		<div class="col-1"(click)="newDisk()">
+			<h4>+</h4>
+	  </div>
+	</div>	
 
+	<div class="row">
+		<div class="col-12"><p>12 Reihen Test</p></div>
+	</div>
+</div>

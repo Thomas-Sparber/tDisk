@@ -13,7 +13,9 @@ import	{Component, OnInit}	from	'angular2/core';
 })
 
 export class DiskDetailComponent implements OnInit {
-	disk: Disk;
+    disk: Disk;
+    sectorimage: string;
+    sectordiskimage: string;
 	
 	constructor(
 		private _diskService: DiskService,
@@ -23,7 +25,14 @@ export class DiskDetailComponent implements OnInit {
 	ngOnInit() {
         let minornumber = +this._routeParams.get('minornumber');		//route paramater string, id number -> convert string2nr with +
         this._diskService.getDisk(minornumber)
-		  .subscribe(disk => this.disk = disk);
+            .subscribe(disk => this.disk = disk);
+
+        this._diskService.getSectorImage(minornumber)
+            .subscribe(sectorimage => this.sectorimage = sectorimage);
+
+        this._diskService.getSectorDiskImage(minornumber)
+            .subscribe(sectordiskimage => this.sectordiskimage = sectordiskimage);
+ 
 	}
 	
 	goBack() {

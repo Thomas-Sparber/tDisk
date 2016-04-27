@@ -583,7 +583,7 @@ function getSectorImage(tdisk, args, callback){
 		
 		var out = new streams.WritableStream();
 		PImage.encodeJPEG(img1, out, function(err) {
-			callback('<img src="data:image/jpeg;base64,' + out.toBuffer().toString("base64") + '" />');
+		    callback({ data: 'data:image/jpeg;base64,' + out.toBuffer().toString("base64") });
 		});
 	});
 }

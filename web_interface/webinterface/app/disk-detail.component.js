@@ -1,4 +1,6 @@
-System.register(['./disk.service', 'angular2/router', 'angular2/core'], function(exports_1) {
+System.register(['./disk.service', 'angular2/router', 'angular2/core'], function(exports_1, context_1) {
+    "use strict";
+    var __moduleName = context_1 && context_1.id;
     var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
         var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
         if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
@@ -33,6 +35,10 @@ System.register(['./disk.service', 'angular2/router', 'angular2/core'], function
                     var minornumber = +this._routeParams.get('minornumber'); //route paramater string, id number -> convert string2nr with +
                     this._diskService.getDisk(minornumber)
                         .subscribe(function (disk) { return _this.disk = disk; });
+                    this._diskService.getSectorImage(minornumber)
+                        .subscribe(function (sectorimage) { return _this.sectorimage = sectorimage; });
+                    this._diskService.getSectorDiskImage(minornumber)
+                        .subscribe(function (sectordiskimage) { return _this.sectordiskimage = sectordiskimage; });
                 };
                 DiskDetailComponent.prototype.goBack = function () {
                     window.history.back();
@@ -53,7 +59,7 @@ System.register(['./disk.service', 'angular2/router', 'angular2/core'], function
                     __metadata('design:paramtypes', [disk_service_1.DiskService, router_1.RouteParams])
                 ], DiskDetailComponent);
                 return DiskDetailComponent;
-            })();
+            }());
             exports_1("DiskDetailComponent", DiskDetailComponent);
         }
     }

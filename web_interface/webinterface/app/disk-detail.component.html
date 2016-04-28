@@ -15,6 +15,12 @@
 			<li *ngFor="#device of disk.internal_devices">{{device.name}} {{device.performance}}</li>
 		</ul>
 	</div>
+    <div>
+        <p>Sector Image (rot viel zugegriffn, schwarz 0)</p>
+        <img [src]="sectorimage" />
+        <p>Sector Disk Image = wo auf welcher festplatte welcher sektor gespeichert ist</p>
+        <img [src]="sectordiskimage" />
+    </div>
     <button (click)="goBack()">Back</button>
     <button (click)="deleteDisk()">delete tdisk</button>
 </div>

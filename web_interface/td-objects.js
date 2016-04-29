@@ -1,6 +1,7 @@
 module.exports = {
 	callControlBackend: callControlBackend,
-	callTDiskBackend: callTDiskBackend
+	callTDiskBackend: callTDiskBackend,
+	callFileshare: callFileshare
 };
 
 var db = require("./database.js");
@@ -370,6 +371,17 @@ for(var i = 0; i < files.length; i++){
 	}catch(e){}
 }
 
+var filesharePath = null;
+var files = [ "../backend/fileshare", "../backend/fileshare.exe" ];
+for(var i = 0; i < files.length; i++){
+	try {
+		fs.accessSync(files[i], fs.X_OK);
+		filesharePath = files[i];
+		log.info("Filesahre backend is " + filesharePath);
+		break;
+	}catch(e){}
+}
+
 function callControlBackend(command, args, callback){
 	var newArgs = [ command ];
 	args.forEach(function(arg){ newArgs.push(arg); });
@@ -635,6 +647,33 @@ function callBackend(args, callback){
 		if(result.errors != "")log.error("tDisk backend reported: " + result.errors);
 		if(result.warnings != "")log.warn("tDisk backend reported: " + result.warnings);
 		if(result.messages != "")log.info("tDisk backend reported: " + result.messages);
+
+		if(result.result != null)callback(result.result);
+		else callback(result.messages);
+		waitObject.processing = false;
+	});
+
+	return waitObject;
+}
+
+function callFileshare(command, args, callback){
+	var waitObject = { processing: true };
+	var newArgs = [ "--output-format=json", command ];
+	args.forEach(function(arg){ newArgs.push(arg); });
+	log.debug("Executing " + filesharePath + " " + newArgs);
+	child_process.execFile(filesharePath, newArgs, { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
+		var result = null;
+
+		try{
+			result = JSON.parse(stdout);
+		}catch(e){
+			log.debug("Fileshare didn't report an object. Reason: " + e + ".");
+			result = stdout;
+		}
+
+		if(result.errors != "")log.error("Fileshare reported: " + result.errors);
+		if(result.warnings != "")log.warn("Fileshare reported: " + result.warnings);
+		if(result.messages != "")log.info("Fileshare reported: " + result.messages);
 
 		if(result.result != null)callback(result.result);
 		else callback(result.messages);

@@ -68,8 +68,6 @@ app.get("/request/control/:command*", function(req, res, next){
 	});
 });
 
-
-
 app.get("/request/tdisk/:tdisk/:command*", function(req, res, next){
 	var tdisk = req.params.tdisk;
 	var command = req.params.command;
@@ -78,6 +76,16 @@ app.get("/request/tdisk/:tdisk/:command*", function(req, res, next){
 
 	td.callTDiskBackend(command, tdisk, args, function(result){
 		res.send(result);
+	});
+});
+
+app.get("/request/fileshare/:command*", function(req, res, next){
+	var command = req.params.command;
+	var args = getDecodedArgs(req.url, command);
+	log.debug("Fileshare request: " + command + " (" + args.join(",") + "), " + args.length);
+
+	td.callFileshare(command, args, function(result){
+		res.json(result);
 	});
 });
 

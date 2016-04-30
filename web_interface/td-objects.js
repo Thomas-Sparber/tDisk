@@ -1,6 +1,7 @@
 module.exports = {
 	callControlBackend: callControlBackend,
-	callTDiskBackend: callTDiskBackend
+	callTDiskBackend: callTDiskBackend,
+	callFileshare: callFileshare
 };
 
 var db = require("./database.js");
@@ -370,6 +371,17 @@ for(var i = 0; i < files.length; i++){
 	}catch(e){}
 }
 
+var filesharePath = null;
+var files = [ "../backend/fileshare", "../backend/fileshare.exe" ];
+for(var i = 0; i < files.length; i++){
+	try {
+		fs.accessSync(files[i], fs.X_OK);
+		filesharePath = files[i];
+		log.info("Filesahre backend is " + filesharePath);
+		break;
+	}catch(e){}
+}
+
 function callControlBackend(command, args, callback){
 	var newArgs = [ command ];
 	args.forEach(function(arg){ newArgs.push(arg); });
@@ -480,11 +492,40 @@ function getSectorImage(tdisk, args, callback){
 		ctx.fillRect(0, 0, width-1, height-1);
 		
 		var createDiskColor = function(num, colors){
-			switch(num){
-			case 0: return { r: 255, g:   0, b:   0 };
-			case 1: return { r:   0, g: 255, b:   0 };
-			case 2: return { r:   0, g:   0, b: 255 };
+			var a = 1;
+			var b = 0;
+			while(num > 0){
+				num--;
+				if(a == 1)b++;
+				else b += 2;
+				if(b >= Math.pow(3, a)){
+					a++;
+					b = 1;
+				}
 			}
+
+			var h = b / Math.pow(3, a);
+			var s = 1;
+			var v = 1;
+			var r, g, b, i, f, p, q, t;
+			i = Math.floor(h * 6);
+			f = h * 6 - i;
+			p = v * (1 - s);
+			q = v * (1 - f * s);
+			t = v * (1 - (1 - f) * s);
+			switch (i % 6) {
+				case 0: r = v, g = t, b = p; break;
+				case 1: r = q, g = v, b = p; break;
+				case 2: r = p, g = v, b = t; break;
+				case 3: r = p, g = q, b = v; break;
+				case 4: r = t, g = p, b = v; break;
+				case 5: r = v, g = p, b = q; break;
+			}
+			return {
+				r: Math.round(r * 255),
+				g: Math.round(g * 255),
+				b: Math.round(b * 255)
+			};
 		};
 		
 		var lowAccessColor =  { r: 0,   g:   0, b:  0 };
@@ -606,6 +647,33 @@ function callBackend(args, callback){
 		if(result.errors != "")log.error("tDisk backend reported: " + result.errors);
 		if(result.warnings != "")log.warn("tDisk backend reported: " + result.warnings);
 		if(result.messages != "")log.info("tDisk backend reported: " + result.messages);
+
+		if(result.result != null)callback(result.result);
+		else callback(result.messages);
+		waitObject.processing = false;
+	});
+
+	return waitObject;
+}
+
+function callFileshare(command, args, callback){
+	var waitObject = { processing: true };
+	var newArgs = [ "--output-format=json", command ];
+	args.forEach(function(arg){ newArgs.push(arg); });
+	log.debug("Executing " + filesharePath + " " + newArgs);
+	child_process.execFile(filesharePath, newArgs, { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
+		var result = null;
+
+		try{
+			result = JSON.parse(stdout);
+		}catch(e){
+			log.debug("Fileshare didn't report an object. Reason: " + e + ".");
+			result = stdout;
+		}
+
+		if(result.errors != "")log.error("Fileshare reported: " + result.errors);
+		if(result.warnings != "")log.warn("Fileshare reported: " + result.warnings);
+		if(result.messages != "")log.info("Fileshare reported: " + result.messages);
 
 		if(result.result != null)callback(result.result);
 		else callback(result.messages);

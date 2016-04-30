@@ -31,16 +31,26 @@ body {
 body, input[text], button { 
   color: #888;  
 }
+
 button {
-  background-color: #eee;
-  border: none;
-  padding: 5px 10px;
-  border-radius: 4px;
-  cursor: pointer;
-  cursor: hand;
+	padding: 0 2rem;
+	margin: 20px 2px;
+	height: 36px;
+	line-height: 36px;
+	border-radius: 3px;
+	font-size: 14px;
+	text-align: center;
+	text-transform: uppercase;
+	text-decoration:none;
+	border: none;
+	outline: none;
+	cursor:pointer;
+	//box-shadow: 0 2px 5px 0 rgba(0, 0, 0, 0.26);
+	//box-shadow: 0 2px 5px 0 rgba(0,0,0,0.16),0 2px 10px 0 rgba(0,0,0,0.12);
 }
 button:hover {
   background-color: #cfd8dc;
+  color: #8677D9;
 }
 button:disabled {
   background-color: #eee;

@@ -1,26 +1,33 @@
 <!-- Hide the empty detail with ngIf -->
-<div *ngIf="disk">
-	<h2>{{disk.name}} details</h2>
-	<div><label>id: </label>{{disk.minornumber}}</div>
-	<div>
-		<label>name: </label>
-		<div><input [(ngModel)]="disk.name" placeholder="name"></div>
+<div id="wrapper">
+	<div *ngIf="disk">
+		<h3>{{disk.name}} details</h3>
+		<br>
+		<label>id:</label> {{disk.minornumber}}
+		<div>
+			<label>name:</label> <input [(ngModel)]="disk.name" placeholder="name">
+		</div>
+		<div>
+			<label>Memorysize:</label> {{disk.size}}
+		</div>
+		<div>
+			<label>Internal Devices:</label>
+			<ul>
+				<li *ngFor="#device of disk.internal_devices">{{device.name}} {{device.performance}}</li>
+			</ul>
+		</div>
+		<div>
+			<label>Sector Image (Rot: Viele Zugriffe)</label>
+			<div class="row">
+				<img [src]="sectorimage" class="col-12"/>
+			</div>
+			<br>
+			<label>Sector Disk Image  (Wo auf welcher Festplatte welcher Sektor gespeichert ist)</label>
+			<div class="row">
+				<img [src]="sectordiskimage" class="col-12"/>
+			</div>
+		</div>
+		<button (click)="goBack()">Back</button>
+		<button (click)="deleteDisk()">delete tdisk</button>
 	</div>
-	<div>
-		<label>Memorysize: </label>{{disk.size}}
-	</div>
-	<div>
-		<label>Internal Devices: </label>
-		<ul>
-			<li *ngFor="#device of disk.internal_devices">{{device.name}} {{device.performance}}</li>
-		</ul>
-	</div>
-    <div>
-        <p>Sector Image (rot viel zugegriffn, schwarz 0)</p>
-        <img [src]="sectorimage" />
-        <p>Sector Disk Image = wo auf welcher festplatte welcher sektor gespeichert ist</p>
-        <img [src]="sectordiskimage" />
-    </div>
-    <button (click)="goBack()">Back</button>
-    <button (click)="deleteDisk()">delete tdisk</button>
 </div>

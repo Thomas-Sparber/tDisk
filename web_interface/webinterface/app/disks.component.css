@@ -56,7 +56,7 @@
 	border-width: 1.5px;
 	border-style: solid;
 	border-color: #2E11D4;
-    border-radius: 12.5px;	
+    border-radius: 2px;	
 }
 
 [class*='col-']:hover {

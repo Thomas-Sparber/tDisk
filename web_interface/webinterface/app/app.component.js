@@ -36,7 +36,7 @@ System.register(['./newdisk', 'angular2/core', './disk.service', './disks.compon
         execute: function() {
             AppComponent = (function () {
                 function AppComponent() {
-                    this.title = 'tDisk memory booster';
+                    this.title = 'tDisk memory booster [BETA]';
                 }
                 AppComponent = __decorate([
                     core_1.Component({

@@ -5,13 +5,7 @@ header {
 	margin: 0 auto;
  }
 
-nav a {/*
-  padding: 5px 10px;
-  text-decoration: none;
-  margin-top: 10px;
-  display: inline-block;
-  background-color: #eee;
-  border-radius: 4px;*/
+nav a {
   	padding: 0 2rem;
 	margin-top: 20px;
 	height: 36px;

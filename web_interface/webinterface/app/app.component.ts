@@ -48,7 +48,7 @@ import	{RouteConfig, ROUTER_DIRECTIVES, ROUTER_PROVIDERS} from 'angular2/router'
 
 
 export class AppComponent {
-	title = 'tDisk memory booster';
+	title = 'tDisk memory booster [BETA]';
 	
 
 }

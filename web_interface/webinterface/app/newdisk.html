@@ -1,17 +1,15 @@
-<h3>Add new tDisk</h3>
-<div><label>Available Devices: </label>
-	<ul>
-        <li *ngFor="#device of devices" (click)="SelectDevice(device)">{{device.name}} {{device.size}}</li>
-	</ul>
-</div>
-	<div>
-		<label>Name: </label>
-		<div><input [(ngModel)]="name" placeholder="name"></div>
+<div id="wrapper">
+	<h3>Add new tDisk</h3>
+	<br>
+	<label>Available Devices:</label>
+	<div class="row">
+		<div *ngFor="#device of devices" (click)="SelectDevice(device)" class="col-2" >{{device.name}} {{device.size}}</div>
 	</div>
-<ul>
-    <li *ngFor="#device of selecteddevices" (click)="DeselectDevice(device)">{{device.name}} {{device.size}}
-        
-    </li>
-
-</ul>
-<button (click)="Save()">Create new tDisk</button>
+	<div style="clear:both;">
+		<label>Name: </label> <input [(ngModel)]="name" placeholder="name">
+		<ul>
+			<li *ngFor="#device of selecteddevices" (click)="DeselectDevice(device)">{{device.name}} {{device.size}}</li>
+		</ul>
+		<button (click)="Save()">Create new tDisk</button>
+	</div>
+</div>

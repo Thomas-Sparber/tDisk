@@ -1,4 +1,11 @@
 @tom
-	lambda funktion googlen
+	usb icon 444 einfärben!
 
-	tdisk.exe - befehl zur tdisk anzeige?
+	wie werden unterschiedliche devices erkannt?
+	sprich effektiv möglich zu sehen ob es sich um ein USB handelt oder SATA oder SSD..
+	(für device anzeige in create new tdisk!
+
+
+@me
+
+	flexbox statt float.. @media screen obsolet?

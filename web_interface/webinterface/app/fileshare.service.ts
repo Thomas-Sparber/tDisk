@@ -22,8 +22,20 @@ export class FileshareService {
 
     getFileshareDetail(name: string) {
         return this.http.get('request/control/list_fileshare/' + encodeURIComponent(name))
-            .map(res => <string[]>res.json())
+            .map(res => <Fileshare>res.json())
             .catch(this.handleError);
     }
+	
+    createFileshare(name: string, path: string, description: string) {
+        return this.http.get('/request/control/create/' + encodeURIComponent(name) + '/' + path + '/' + description)
+            .map(res => <string>res.json())
+            .catch(this.handleError);
+    }	
+	
+    removeFileshare(name: string) {
+        return this.http.get('/request/control/remove/' + encodeURIComponent(name))
+            .map(res => <string>res.json())
+            .catch(this.handleError);
+    }	
 
 }

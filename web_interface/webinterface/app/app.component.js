@@ -1,6 +1,4 @@
-System.register(['./newdisk', 'angular2/core', './disk.service', './disks.component', './dummy.component', './disk-detail.component', 'angular2/router'], function(exports_1, context_1) {
-    "use strict";
-    var __moduleName = context_1 && context_1.id;
+System.register(['./newdisk', 'angular2/core', './disk.service', './disks.component', './fileshare.service', './fileshare.component', './disk-detail.component', 'angular2/router'], function(exports_1) {
     var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
         var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
         if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
@@ -10,7 +8,7 @@ System.register(['./newdisk', 'angular2/core', './disk.service', './disks.compon
     var __metadata = (this && this.__metadata) || function (k, v) {
         if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
     };
-    var newdisk_1, core_1, disk_service_1, disks_component_1, dummy_component_1, disk_detail_component_1, router_1;
+    var newdisk_1, core_1, disk_service_1, disks_component_1, fileshare_service_1, fileshare_component_1, disk_detail_component_1, router_1;
     var AppComponent;
     return {
         setters:[
@@ -26,8 +24,11 @@ System.register(['./newdisk', 'angular2/core', './disk.service', './disks.compon
             function (disks_component_1_1) {
                 disks_component_1 = disks_component_1_1;
             },
-            function (dummy_component_1_1) {
-                dummy_component_1 = dummy_component_1_1;
+            function (fileshare_service_1_1) {
+                fileshare_service_1 = fileshare_service_1_1;
+            },
+            function (fileshare_component_1_1) {
+                fileshare_component_1 = fileshare_component_1_1;
             },
             function (disk_detail_component_1_1) {
                 disk_detail_component_1 = disk_detail_component_1_1;
@@ -48,6 +49,7 @@ System.register(['./newdisk', 'angular2/core', './disk.service', './disks.compon
                         directives: [router_1.ROUTER_DIRECTIVES],
                         providers: [
                             disk_service_1.DiskService,
+                            fileshare_service_1.FileshareService,
                             router_1.ROUTER_PROVIDERS
                         ]
                     }),
@@ -59,9 +61,9 @@ System.register(['./newdisk', 'angular2/core', './disk.service', './disks.compon
                             useAsDefault: true
                         },
                         {
-                            path: '/dummy',
-                            name: 'Dummy',
-                            component: dummy_component_1.DummyComponent
+                            path: '/fileshare',
+                            name: 'Fileshare',
+                            component: fileshare_component_1.FileshareComponent
                         },
                         {
                             path: '/detail/:minornumber',
@@ -77,7 +79,7 @@ System.register(['./newdisk', 'angular2/core', './disk.service', './disks.compon
                     __metadata('design:paramtypes', [])
                 ], AppComponent);
                 return AppComponent;
-            }());
+            })();
             exports_1("AppComponent", AppComponent);
         }
     }

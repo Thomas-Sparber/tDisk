@@ -1,11 +1,8 @@
 @tom
-	usb icon 444 einfärben!
-
-	wie werden unterschiedliche devices erkannt?
-	sprich effektiv möglich zu sehen ob es sich um ein USB handelt oder SATA oder SSD..
-	(für device anzeige in create new tdisk!
+	was passiert wenn 1 usb ausfällt... daten futsch?!
 
 
 @me
 
 	flexbox statt float.. @media screen obsolet?
+	usb icon 444 einfärben!

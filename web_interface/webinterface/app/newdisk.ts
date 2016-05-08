@@ -18,7 +18,7 @@ export class NewDisk implements OnInit{
     devices: Device[];
     errorMessage: string;
     name: string;
-    blocksize: number = 16384;
+    blocksize: number = 2097152;
     selecteddevices: Device[] = [];
 	hide: boolean = true;
    

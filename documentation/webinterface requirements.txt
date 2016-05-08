@@ -32,3 +32,13 @@ Verbindung/Netzwerkfreigabe
 	lan/wlan	-> im webinterface neuer service (für prototyp: lan, automatisch als service)
 Mehrsprachig
 Wizard erweitere Funktionen
+
+
+--
+Als Netzlaufwerk/NAS hinzufügen - wizard (name, pfad, optionale beschreibung)
+	-> icon (zb offene hand) falls freigegeben
+
+	eigener service, z.b. share/fileshare service
+
+tdisk online/offline:
+	icon

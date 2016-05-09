@@ -482,6 +482,12 @@ function callTDiskBackend(command, tdisk, args, callback){
 
 function getSectorImage(tdisk, args, callback){
 	callBackend([ "get_all_sector_indices", tdisk ], function(sectors){
+		if(!(sectors instanceof Array)) {
+			log.error("Sectors is not an array as expected: " + typeof(sectors) + ": " + sectors);
+			callback({ data: "" });
+			return;
+		}
+
 		var width = 1000;
 		var height = 100;
 	
@@ -629,10 +635,37 @@ function getSectorImage(tdisk, args, callback){
 	});
 }
 
+var dataBuffer = {
+	backend: {
+		get_all_sector_indices: {
+			interval: 10000,
+			lastUpdate: 0,
+			data: null,
+			waitObject: null
+		}
+	},
+	fileshare: {
+	}
+}
+
 function callBackend(args, callback){
+	if(dataBuffer[args[0]] != null){
+		if(Date.now() - dataBuffer[args[0]].lastUpdate > dataBuffer[args[0]].interval || (dataBuffer[args[0]].waitObject != null && dataBuffer[args[0]].waitObject.processing == true)){
+			module.exports.waitFor(dataBuffer[args[0]].waitObject, function(){
+				callback(dataBuffer[args[0]].data);
+			});
+			return dataBuffer[args[0]].waitObject;
+		}
+	}
+
 	var waitObject = { processing: true };
 	var newArgs = [ "--output-format=json" ];
 	args.forEach(function(arg){ newArgs.push(arg); });
+
+	if(dataBuffer[args[0]] != null){
+		dataBuffer[args[0]].waitObject = waitObject;
+	}
+
 	log.debug("Executing " + backendPath + " " + newArgs);
 	child_process.execFile(backendPath, newArgs, { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
 		var result = null;
@@ -647,6 +680,13 @@ function callBackend(args, callback){
 		if(result.errors != "")log.error("tDisk backend reported: " + result.errors);
 		if(result.warnings != "")log.warn("tDisk backend reported: " + result.warnings);
 		if(result.messages != "")log.info("tDisk backend reported: " + result.messages);
+
+		if(dataBuffer[args[0]] != null){
+			if(result.result != null)dataBuffer[args[0]].data = result.result;
+			else dataBuffer[args[0]].data = result.messages;
+
+			dataBuffer[args[0]].lastUpdate = Date.now();
+		}
 
 		if(result.result != null)callback(result.result);
 		else callback(result.messages);

@@ -157,7 +157,7 @@ drivers["sqlite"] = {
 			questionmarks.push("?");
 		}
 
-		var stmt = "INSERT INTO " + type + "(" + columns.join() + ") VALUES (" + questionmarks.join() + ");";
+		var stmt = "INSERT OR REPLACE INTO " + type + "(" + columns.join() + ") VALUES (" + questionmarks.join() + ");";
 		this.execute(stmt, values, null, complete);
 	},
 

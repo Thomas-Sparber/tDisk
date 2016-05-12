@@ -1,15 +1,25 @@
 <div id="wrapper">
 	<h3>Add new tDisk</h3>
 	<br>
+	<br>
+	<label>Name: </label> <input [(ngModel)]="name" placeholder="name">
+	<br>
+	<br>
 	<label>Available Devices:</label>
+	<br>
+
 	<div class="row">
-		<div *ngFor="#device of devices" (click)="SelectDevice(device)" class="col-2" >{{device.name}} {{device.size}}</div>
+		<div *ngFor="#device of devices" (click)="SelectDevice(device)" class="col-2">{{device.name}} {{device.size}}</div>
 	</div>
 	<div style="clear:both;">
-		<label>Name: </label> <input [(ngModel)]="name" placeholder="name">
+	<label *ngIf="active">Selected Devices:</label>
 		<ul>
 			<li *ngFor="#device of selecteddevices" (click)="DeselectDevice(device)">{{device.name}} {{device.size}}</li>
 		</ul>
+		<!-- create ausgrauen/oder verstecken bis ein paar devices ausgewählt!-->
 		<button (click)="Save()">Create new tDisk</button>
+		<button disabled (click)="Save()">Create new tDisk</button>
 	</div>
+	
+	<label *ngIf="selecteddevices">test</label>
 </div>

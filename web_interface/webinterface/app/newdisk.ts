@@ -20,7 +20,7 @@ export class NewDisk implements OnInit{
     name: string;
     blocksize: number = 2097152;
     selecteddevices: Device[] = [];
-	hide: boolean = true;
+	active: boolean = false;
    
     constructor(
         private _router: Router,
@@ -53,6 +53,7 @@ export class NewDisk implements OnInit{
     }
 
     SelectDevice(device:Device) {
+		this.active = true;
         this.selecteddevices.push(device),
         this.devices = this.devices.filter(d => d != device);   //filter (=einblend)function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
     }
@@ -61,5 +62,6 @@ export class NewDisk implements OnInit{
         this.devices.push(device),
                                                        //filter(d .. device elemente => vergleichen. Nimm alle devices die != dem aktuell angeklickten sind
             this.selecteddevices = this.selecteddevices.filter(d => d != device);   //filter function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
+			//wenn der array nicht leer is dann........... active?
     }    
 }

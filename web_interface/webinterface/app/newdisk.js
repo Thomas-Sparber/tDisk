@@ -1,4 +1,6 @@
-System.register(['angular2/core', './disk.service', 'angular2/router'], function(exports_1) {
+System.register(['angular2/core', './disk.service', 'angular2/router'], function(exports_1, context_1) {
+    "use strict";
+    var __moduleName = context_1 && context_1.id;
     var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
         var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
         if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
@@ -63,6 +65,9 @@ System.register(['angular2/core', './disk.service', 'angular2/router'], function
                         //filter(d .. device elemente => vergleichen. Nimm alle devices die != dem aktuell angeklickten sind
                         this.selecteddevices = this.selecteddevices.filter(function (d) { return d != device; }); //filter function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
                     //wenn der array nicht leer is dann........... active?
+                    /* if (this.selecteddevices.length == 0)
+                         this.active = false;*/
+                    this.active = this.selecteddevices.length != 0;
                 };
                 NewDisk = __decorate([
                     core_1.Component({
@@ -73,7 +78,7 @@ System.register(['angular2/core', './disk.service', 'angular2/router'], function
                     __metadata('design:paramtypes', [router_1.Router, disk_service_1.DiskService])
                 ], NewDisk);
                 return NewDisk;
-            })();
+            }());
             exports_1("NewDisk", NewDisk);
         }
     }

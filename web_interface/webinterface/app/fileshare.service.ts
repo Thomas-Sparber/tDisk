@@ -9,25 +9,25 @@ export class FileshareService {
 
     constructor(private http: Http) { }
 
-    private handleError(error: Response) {
+    /*private handleError(error: Response) {
         console.error(error);
         return Observable.throw(error.json().error || 'Server error');
-    }
+    }*/
 
     listFileshares() {
-        return this.http.get('request/control/list_fileshares')
+        return this.http.get('request/fileshare/list_fileshares')
             .map(res => <string[]>res.json())
             .catch(this.handleError);
     }
 
     getFileshareDetail(name: string) {
-        return this.http.get('request/control/list_fileshare/' + encodeURIComponent(name))
+        return this.http.get('request/fileshare/list_fileshare/' + encodeURIComponent(name))
             .map(res => <Fileshare>res.json())
             .catch(this.handleError);
     }
 	
     createFileshare(name: string, path: string, description: string) {
-        return this.http.get('/request/control/create/' + encodeURIComponent(name) + '/' + path + '/' + description)
+        return this.http.get('/request/fileshare/create/' + encodeURIComponent(name) + '/' + path + '/' + description)
             .map(res => <string>res.json())
             .catch(this.handleError);
     }	

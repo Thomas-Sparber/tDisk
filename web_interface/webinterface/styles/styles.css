@@ -47,16 +47,20 @@ button {
 	border: none;
 	outline: none;
 	cursor:pointer;
-	//box-shadow: 0 2px 5px 0 rgba(0, 0, 0, 0.26);
-	//box-shadow: 0 2px 5px 0 rgba(0,0,0,0.16),0 2px 10px 0 rgba(0,0,0,0.12);
+	background-color: #2E11D4;
+	color: #fff;
+	box-shadow: 0 2px 5px 0 rgba(0, 0, 0, 0.26);
+	box-shadow: 0 2px 5px 0 rgba(0,0,0,0.16),0 2px 10px 0 rgba(0,0,0,0.12);
 }
 button:hover {
-  background-color: #cfd8dc;
-  color: #8677D9;
+	background-color: #6C58D9; 
+	cursor: pointer;
+	transition: all .3s ease-out;
 }
 button:disabled {
-  background-color: #eee;
-  color: #aaa; 
+  background-color: #ccc;
+  color: #000000;
+  opacity: 0.3;
   cursor: auto;
 }
 

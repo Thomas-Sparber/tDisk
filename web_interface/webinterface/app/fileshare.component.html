@@ -1,7 +1,10 @@
 <h3>Fileshare Dashboard</h3>
 <br>
-<!--
 <div id="wrapper">
-<label>Active Fileshares</label>
-		  <h4>{{fileshare.name}}</h4>
-</div>-->
+	<div class="row">
+		<label>Active Fileshares</label>
+		<ul *ngFor="#fileshares of fileshares">
+			<li>{{fileshares}}</li>
+		</ul>
+	</div>
+</div>

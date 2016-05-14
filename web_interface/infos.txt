@@ -1,6 +1,3 @@
-@tom
-	was passiert wenn 1 usb ausfällt... daten futsch?!
-
 
 @me
 

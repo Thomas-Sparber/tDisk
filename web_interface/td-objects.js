@@ -493,6 +493,7 @@ function getSectorImage(tdisk, args, callback){
 	
 		var img1 = PImage.make(width, height);
 		var ctx = img1.getContext('2d');
+		var buffer = new Array(width);
 		
 		ctx._fillColor = "0xFFFFFFFF";
 		ctx.fillRect(0, 0, width-1, height-1);
@@ -541,7 +542,6 @@ function getSectorImage(tdisk, args, callback){
 		var sectorsCount = sectors.length;
 		var sectorsCountUsed = 0;
 		var maxAccessCount = 0;
-		var b = new Buffer(4);
 		sectors.forEach(function(sector){
 			if(sector.physical_sector.access_count > maxAccessCount)maxAccessCount = sector.physical_sector.access_count;
 			if(sector.physical_sector.disk != 0 && sector.logical_sector > sectorsCountUsed)sectorsCountUsed = sector.logical_sector;
@@ -553,23 +553,30 @@ function getSectorImage(tdisk, args, callback){
 				var x = parseInt(sector.logical_sector * width / sectorsCountUsed);
 				var acc = sector.physical_sector.access_count / maxAccessCount;
 				
+				var color;
 				if(sector.physical_sector.disk == 0){
-					b[0] = noDiskColor.r;
+					/*b[0] = noDiskColor.r;
 					b[1] = noDiskColor.g;
-					b[2] = noDiskColor.b;
+					b[2] = noDiskColor.b;*/
 				}else{
-					b[0] = parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc);
+					/*b[0] = parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc);
 					b[1] = parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc);
-					b[2] = parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc);
+					b[2] = parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc);*/
+					color = {
+						r: parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc),
+						g: parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc),
+						b: parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc)
+					};
 				}
-				b[3] = 255;
+				/*b[3] = 255;
 				
 				ctx._strokeColor = "0x" + b.toString("hex");
 				
 				ctx.beginPath();
 				ctx.moveTo(x, 0);
 				ctx.lineTo(x, height);
-				ctx.stroke();
+				ctx.stroke();*/
+				buffer[x] = color;
 			},
 			
 			disks: function(sector){
@@ -578,7 +585,7 @@ function getSectorImage(tdisk, args, callback){
 				var color = null;
 				if(sector.physical_sector.disk == 0)color = noDiskColor;
 				else color = diskColors[sector.physical_sector.disk-1];
-				b[0] = color.r;
+				/*b[0] = color.r;
 				b[1] = color.g;
 				b[2] = color.b;
 				b[3] = 255;
@@ -588,30 +595,39 @@ function getSectorImage(tdisk, args, callback){
 				ctx.beginPath();
 				ctx.moveTo(x, 0);
 				ctx.lineTo(x, height);
-				ctx.stroke();
+				ctx.stroke();*/
+				buffer[x] = color;
 			},
 			
 			access_sorted: function(sector){
 				var x = parseInt(sector.access_sorted_index * width / sectorsCountUsed);
 				var acc = sector.physical_sector.access_count / maxAccessCount;
-				
+
+				var color;
 				if(sector.physical_sector.disk == 0){
-					b[0] = noDiskColor.r;
+					/*b[0] = noDiskColor.r;
 					b[1] = noDiskColor.g;
-					b[2] = noDiskColor.b;
+					b[2] = noDiskColor.b;*/
+					color = noDiskColor;
 				}else{
-					b[0] = parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc);
+					/*b[0] = parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc);
 					b[1] = parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc);
-					b[2] = parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc);
+					b[2] = parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc);*/
+					color= {
+						r : parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc),
+						g : parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc),
+						b : parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc),
+					};
 				}
-				b[3] = 255;
+				/*b[3] = 255;
 				
 				ctx._strokeColor = "0x" + b.toString("hex");
 				
 				ctx.beginPath();
 				ctx.moveTo(x, 0);
 				ctx.lineTo(x, height);
-				ctx.stroke();
+				ctx.stroke();*/
+				buffer[x] = color;
 			}
 		};
 		
@@ -629,8 +645,23 @@ function getSectorImage(tdisk, args, callback){
 			functions[args[0]](sectors[i]);
 		}
 		
-		ctx._strokeColor = "0x000000FF";
-		ctx.strokeRect(0, 0, width-1, height-1);
+		//ctx._strokeColor = "0x000000FF";
+		//ctx.strokeRect(0, 0, width-1, height-1);
+
+		var b = new Buffer(4);
+		for(var x = 0; x < buffer.length; x++){
+			b[0] = buffer[x] != null ? buffer[x].r : 0;
+			b[1] = buffer[x] != null ? buffer[x].g : 0;
+			b[2] = buffer[x] != null ? buffer[x].b : 0;
+			b[3] = 255;
+
+			ctx._strokeColor = "0x" + b.toString("hex");
+				
+			ctx.beginPath();
+			ctx.moveTo(x, 0);
+			ctx.lineTo(x, height);
+			ctx.stroke();
+		};
 		
 		var out = new streams.WritableStream();
 		PImage.encodeJPEG(img1, out, function(err) {

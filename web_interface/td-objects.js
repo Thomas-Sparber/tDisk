@@ -621,9 +621,13 @@ function getSectorImage(tdisk, args, callback){
 			args[0] = "access_count";
 		}
 		
-		sectors.forEach(function(sector){
-			functions[args[0]](sector);
-		});
+		//sectors.forEach(function(sector){
+		//	functions[args[0]](sector);
+		//});
+
+		for(var i = sectors.length-1; i >= 0; i--){
+			functions[args[0]](sectors[i]);
+		}
 		
 		ctx._strokeColor = "0x000000FF";
 		ctx.strokeRect(0, 0, width-1, height-1);

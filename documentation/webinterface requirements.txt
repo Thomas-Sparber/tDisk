@@ -42,3 +42,8 @@ Als Netzlaufwerk/NAS hinzufügen - wizard (name, pfad, optionale beschreibung)
 
 tdisk online/offline:
 	icon
+
+
+Dropbox wizard?
+	"unbegrenzt" speicher, da kein lokaler speicher benötigt wird!
+	

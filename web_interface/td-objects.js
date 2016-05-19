@@ -555,27 +555,14 @@ function getSectorImage(tdisk, args, callback){
 				
 				var color;
 				if(sector.physical_sector.disk == 0){
-					/*b[0] = noDiskColor.r;
-					b[1] = noDiskColor.g;
-					b[2] = noDiskColor.b;*/
+					color = noDiskColor;
 				}else{
-					/*b[0] = parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc);
-					b[1] = parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc);
-					b[2] = parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc);*/
 					color = {
 						r: parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc),
 						g: parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc),
 						b: parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc)
 					};
 				}
-				/*b[3] = 255;
-				
-				ctx._strokeColor = "0x" + b.toString("hex");
-				
-				ctx.beginPath();
-				ctx.moveTo(x, 0);
-				ctx.lineTo(x, height);
-				ctx.stroke();*/
 				buffer[x] = color;
 			},
 			
@@ -585,17 +572,7 @@ function getSectorImage(tdisk, args, callback){
 				var color = null;
 				if(sector.physical_sector.disk == 0)color = noDiskColor;
 				else color = diskColors[sector.physical_sector.disk-1];
-				/*b[0] = color.r;
-				b[1] = color.g;
-				b[2] = color.b;
-				b[3] = 255;
-				
-				ctx._strokeColor = "0x" + b.toString("hex");
-				
-				ctx.beginPath();
-				ctx.moveTo(x, 0);
-				ctx.lineTo(x, height);
-				ctx.stroke();*/
+
 				buffer[x] = color;
 			},
 			
@@ -605,28 +582,15 @@ function getSectorImage(tdisk, args, callback){
 
 				var color;
 				if(sector.physical_sector.disk == 0){
-					/*b[0] = noDiskColor.r;
-					b[1] = noDiskColor.g;
-					b[2] = noDiskColor.b;*/
 					color = noDiskColor;
 				}else{
-					/*b[0] = parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc);
-					b[1] = parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc);
-					b[2] = parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc);*/
 					color= {
 						r : parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc),
 						g : parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc),
 						b : parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc),
 					};
 				}
-				/*b[3] = 255;
-				
-				ctx._strokeColor = "0x" + b.toString("hex");
-				
-				ctx.beginPath();
-				ctx.moveTo(x, 0);
-				ctx.lineTo(x, height);
-				ctx.stroke();*/
+
 				buffer[x] = color;
 			}
 		};
@@ -636,23 +600,16 @@ function getSectorImage(tdisk, args, callback){
 			log.warn("Invalid image type " + args[0] + " using default: access_count");
 			args[0] = "access_count";
 		}
-		
-		//sectors.forEach(function(sector){
-		//	functions[args[0]](sector);
-		//});
 
 		for(var i = sectors.length-1; i >= 0; i--){
 			functions[args[0]](sectors[i]);
 		}
-		
-		//ctx._strokeColor = "0x000000FF";
-		//ctx.strokeRect(0, 0, width-1, height-1);
 
 		var b = new Buffer(4);
 		for(var x = 0; x < buffer.length; x++){
-			b[0] = buffer[x] != null ? buffer[x].r : 0;
-			b[1] = buffer[x] != null ? buffer[x].g : 0;
-			b[2] = buffer[x] != null ? buffer[x].b : 0;
+			b[0] = buffer[x].r;// != null ? buffer[x].r : 0;
+			b[1] = buffer[x].g;// != null ? buffer[x].g : 0;
+			b[2] = buffer[x].b;// != null ? buffer[x].b : 0;
 			b[3] = 255;
 
 			ctx._strokeColor = "0x" + b.toString("hex");
@@ -684,12 +641,15 @@ var dataBuffer = {
 }
 
 function callBackend(args, callback){
-	if(dataBuffer[args[0]] != null){
-		if(Date.now() - dataBuffer[args[0]].lastUpdate > dataBuffer[args[0]].interval || (dataBuffer[args[0]].waitObject != null && dataBuffer[args[0]].waitObject.processing == true)){
-			module.exports.waitFor(dataBuffer[args[0]].waitObject, function(){
-				callback(dataBuffer[args[0]].data);
+	if(dataBuffer.backend[args[0]] != null){
+		var isUpToDate = Date.now() - dataBuffer.backend[args[0]].lastUpdate < dataBuffer.backend[args[0]].interval;
+		var isProcessing = dataBuffer.backend[args[0]].waitObject != null && dataBuffer.backend[args[0]].waitObject.processing == true;
+		if(isUpToDate || isProcessing){
+			log.debug("Using data buffer for " + args[0]);
+			module.exports.waitFor(dataBuffer.backend[args[0]].waitObject, function(){
+				callback(dataBuffer.backend[args[0]].data);
 			});
-			return dataBuffer[args[0]].waitObject;
+			return dataBuffer.backend[args[0]].waitObject;
 		}
 	}
 
@@ -697,8 +657,8 @@ function callBackend(args, callback){
 	var newArgs = [ "--output-format=json" ];
 	args.forEach(function(arg){ newArgs.push(arg); });
 
-	if(dataBuffer[args[0]] != null){
-		dataBuffer[args[0]].waitObject = waitObject;
+	if(dataBuffer.backend[args[0]] != null){
+		dataBuffer.backend[args[0]].waitObject = waitObject;
 	}
 
 	log.debug("Executing " + backendPath + " " + newArgs);
@@ -716,11 +676,11 @@ function callBackend(args, callback){
 		if(result.warnings != "")log.warn("tDisk backend reported: " + result.warnings);
 		if(result.messages != "")log.info("tDisk backend reported: " + result.messages);
 
-		if(dataBuffer[args[0]] != null){
-			if(result.result != null)dataBuffer[args[0]].data = result.result;
-			else dataBuffer[args[0]].data = result.messages;
+		if(dataBuffer.backend[args[0]] != null){
+			if(result.result != null)dataBuffer.backend[args[0]].data = result.result;
+			else dataBuffer.backend[args[0]].data = result.messages;
 
-			dataBuffer[args[0]].lastUpdate = Date.now();
+			dataBuffer.backend[args[0]].lastUpdate = Date.now();
 		}
 
 		if(result.result != null)callback(result.result);

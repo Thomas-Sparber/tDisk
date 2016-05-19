@@ -692,9 +692,26 @@ function callBackend(args, callback){
 }
 
 function callFileshare(command, args, callback){
+	if(dataBuffer.fileshare[args[0]] != null){
+		var isUpToDate = Date.now() - dataBuffer.fileshare[args[0]].lastUpdate < dataBuffer.fileshare[args[0]].interval;
+		var isProcessing = dataBuffer.fileshare[args[0]].waitObject != null && dataBuffer.fileshare[args[0]].waitObject.processing == true;
+		if(isUpToDate || isProcessing){
+			log.debug("Using data buffer for " + args[0]);
+			module.exports.waitFor(dataBuffer.fileshare[args[0]].waitObject, function(){
+				callback(dataBuffer.fileshare[args[0]].data);
+			});
+			return dataBuffer.fileshare[args[0]].waitObject;
+		}
+	}
+
 	var waitObject = { processing: true };
 	var newArgs = [ "--output-format=json", command ];
 	args.forEach(function(arg){ newArgs.push(arg); });
+
+	if(dataBuffer.fileshare[args[0]] != null){
+		dataBuffer.fileshare[args[0]].waitObject = waitObject;
+	}
+
 	log.debug("Executing " + filesharePath + " " + newArgs);
 	child_process.execFile(filesharePath, newArgs, { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
 		var result = null;
@@ -709,6 +726,13 @@ function callFileshare(command, args, callback){
 		if(result.errors != "")log.error("Fileshare reported: " + result.errors);
 		if(result.warnings != "")log.warn("Fileshare reported: " + result.warnings);
 		if(result.messages != "")log.info("Fileshare reported: " + result.messages);
+
+		if(dataBuffer.fileshare[args[0]] != null){
+			if(result.result != null)dataBuffer.fileshare[args[0]].data = result.result;
+			else dataBuffer.fileshare[args[0]].data = result.messages;
+
+			dataBuffer.fileshare[args[0]].lastUpdate = Date.now();
+		}
 
 		if(result.result != null)callback(result.result);
 		else callback(result.messages);

@@ -415,17 +415,41 @@ function callControlBackend(command, args, callback){
 	case "create":
 		var newArgs = [ command ];
 		var name = args[0];
-		var first = true;
-		args.forEach(function(arg){
-			if(first)first = false;
-			else newArgs.push(arg);
+		for(var i = 1; i < args.length; i++){
+			newArgs.push(args[i]);
+		}
+
+		var minornumber;
+		var wait = callBackend(newArgs, function(result){
+			minornumber = result;
 		});
-		return callBackend(newArgs, function(result){
-			var newDisk = new module.exports.tDisk({ minornumber: result, name: name });
+
+		var saveWait = { processing: true }
+		wait = module.exports.waitFor(wait, function(){
+			var newDisk = new module.exports.tDisk({ minornumber: minornumber, name: name });
 			newDisk.save(function(){
-				callback(result);
+				saveWait.processing = false;
 			});
 		});
+
+		var waitPostCreate = { processing: true };
+		var mountPath;
+		wait = module.exports.waitFor([ wait, saveWait ], function(){
+			callBackend([ "tdisk_post_create", minornumber ], function(result){
+				log.debug("Post create reported: "+result);
+				mountPath = result;
+				waitPostCreate.processing = false;
+			});
+		});
+
+		wait = module.exports.waitFor([ wait, waitPostCreate ], function(){
+			callFileshare("create", [ name, mountPath ], function(result){
+				if(result != "")log.warn("Creating the fileshare for the new tDisk gave the following error: " + result);
+				callback(minornumber);
+			});
+		});
+
+		return wait;
 	default:
 		return callBackend(newArgs, callback);
 	}

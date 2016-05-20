@@ -559,9 +559,9 @@ function getSectorImage(tdisk, args, callback){
 			};
 		};
 		
-		var lowAccessColor =  { r: 0,   g:   0, b:  0 };
-		var highAccessColor = { r: 255, g:   0, b:  0 };
-		var noDiskColor =     { r:  50, g:  50, b: 50 };
+		var lowAccessColor =  { r: 0,   g:   0, b:   0 };
+		var highAccessColor = { r: 255, g:   0, b:   0 };
+		var noDiskColor =     { r: 100, g: 100, b: 100 };
 		var diskColors = [];
 		var sectorsCount = sectors.length;
 		var sectorsCountUsed = 0;
@@ -578,7 +578,7 @@ function getSectorImage(tdisk, args, callback){
 				var acc = sector.physical_sector.access_count / maxAccessCount;
 				
 				var color;
-				if(sector.physical_sector.disk == 0){
+				if(sector.physical_sector.disk == 0 || !sector.physical_sector.used){
 					color = noDiskColor;
 				}else{
 					color = {

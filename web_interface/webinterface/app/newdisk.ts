@@ -61,10 +61,9 @@ export class NewDisk implements OnInit{
     DeselectDevice(device: Device) {
         this.devices.push(device),
                                                        //filter(d .. device elemente => vergleichen. Nimm alle devices die != dem aktuell angeklickten sind
-            this.selecteddevices = this.selecteddevices.filter(d => d != device);   //filter function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
-			//wenn der array nicht leer is dann........... active?
+        this.selecteddevices = this.selecteddevices.filter(d => d != device);   //filter function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
 
-       /* if (this.selecteddevices.length == 0)
+       /* if (this.selecteddevices.length == 0)					//wenn der array nicht leer is dann........... active?
             this.active = false;*/
 
         this.active = this.selecteddevices.length != 0;

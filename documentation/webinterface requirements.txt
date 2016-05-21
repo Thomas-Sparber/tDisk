@@ -47,3 +47,5 @@ tdisk online/offline:
 Dropbox wizard?
 	"unbegrenzt" speicher, da kein lokaler speicher benötigt wird!
 	
+Kontinuierliches Erweitern von Speichern
+	Nachträgliches Hinzufügen von Speichermedien

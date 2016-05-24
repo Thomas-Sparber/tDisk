@@ -63,11 +63,12 @@ button:disabled {
   opacity: 0.3;
   cursor: auto;
 }
-
+/*1911AF TESTEN */
 label {
   display: inline-block; /* = = quasi float */
   margin: 1em .3em .3em;
   color: #2E11D4;
+  //color: #1911AF;
   font-weight: bold;
 }
 

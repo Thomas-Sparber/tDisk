@@ -566,16 +566,21 @@ function getSectorImage(tdisk, args, callback){
 		var sectorsCount = sectors.length;
 		var sectorsCountUsed = 0;
 		var maxAccessCount = 0;
+		var minAccessCount = Number.MAX_VALUE;
 		sectors.forEach(function(sector){
-			if(sector.physical_sector.access_count > maxAccessCount)maxAccessCount = sector.physical_sector.access_count;
-			if(sector.physical_sector.disk != 0 && sector.logical_sector > sectorsCountUsed)sectorsCountUsed = sector.logical_sector;
+			if(sector.physical_sector.disk != 0)
+			{
+				if(sector.physical_sector.access_count > maxAccessCount)maxAccessCount = sector.physical_sector.access_count;
+				if(sector.physical_sector.access_count < minAccessCount)minAccessCount = sector.physical_sector.access_count;
+				if(sector.logical_sector > sectorsCountUsed)sectorsCountUsed = sector.logical_sector;
+			}
 			while(sector.physical_sector.disk > diskColors.length)diskColors.push(createDiskColor(diskColors.length, diskColors));
 		});
 		
 		var functions = {
 			access_count: function(sector){
 				var x = parseInt(sector.logical_sector * width / sectorsCountUsed);
-				var acc = sector.physical_sector.access_count / maxAccessCount;
+				var acc = (sector.physical_sector.access_count-minAccessCount) / (maxAccessCount-minAccessCount);
 				
 				var color;
 				if(sector.physical_sector.disk == 0 || !sector.physical_sector.used){
@@ -587,7 +592,8 @@ function getSectorImage(tdisk, args, callback){
 						b: parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc)
 					};
 				}
-				buffer[x] = color;
+				if(buffer[x] == null)buffer[x] = new Array();
+				buffer[x].push(color);
 			},
 			
 			disks: function(sector){
@@ -597,7 +603,8 @@ function getSectorImage(tdisk, args, callback){
 				if(sector.physical_sector.disk == 0)color = noDiskColor;
 				else color = diskColors[sector.physical_sector.disk-1];
 
-				buffer[x] = color;
+				if(buffer[x] == null)buffer[x] = new Array();
+				buffer[x].push(color);
 			},
 			
 			access_sorted: function(sector){
@@ -608,14 +615,15 @@ function getSectorImage(tdisk, args, callback){
 				if(sector.physical_sector.disk == 0){
 					color = noDiskColor;
 				}else{
-					color= {
+					color = {
 						r : parseInt(lowAccessColor.r + (highAccessColor.r - lowAccessColor.r) * acc),
 						g : parseInt(lowAccessColor.g + (highAccessColor.g - lowAccessColor.g) * acc),
 						b : parseInt(lowAccessColor.b + (highAccessColor.b - lowAccessColor.b) * acc),
 					};
 				}
 
-				buffer[x] = color;
+				if(buffer[x] == null)buffer[x] = new Array();
+				buffer[x].push(color);
 			}
 		};
 		
@@ -629,14 +637,25 @@ function getSectorImage(tdisk, args, callback){
 			functions[args[0]](sectors[i]);
 		}
 
-		var b = new Buffer(4);
+		var buf = new Buffer(4);
 		for(var x = 0; x < buffer.length; x++){
-			b[0] = buffer[x].r;// != null ? buffer[x].r : 0;
-			b[1] = buffer[x].g;// != null ? buffer[x].g : 0;
-			b[2] = buffer[x].b;// != null ? buffer[x].b : 0;
-			b[3] = 255;
+			//b[0] = 0;//buffer[x][0].r;// != null ? buffer[x].r : 0;
+			//b[1] = 0;//buffer[x][0].g;// != null ? buffer[x].g : 0;
+			//b[2] = 0;//buffer[x][0].b;// != null ? buffer[x].b : 0;
 
-			ctx._strokeColor = "0x" + b.toString("hex");
+			var len;
+			var r = 0, g = 0, b = 0;
+			for(len = 0; len < buffer[x].length; len++){
+				r += buffer[x][len].r;
+				g += buffer[x][len].g;
+				b += buffer[x][len].b;
+			}
+			buf[0] = parseInt(r / buffer[x].length);
+			buf[1] = parseInt(g / buffer[x].length);
+			buf[2] = parseInt(b / buffer[x].length);
+			buf[3] = 255;
+
+			ctx._strokeColor = "0x" + buf.toString("hex");
 				
 			ctx.beginPath();
 			ctx.moveTo(x, 0);

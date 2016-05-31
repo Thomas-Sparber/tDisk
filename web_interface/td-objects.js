@@ -387,6 +387,31 @@ function callControlBackend(command, args, callback){
 	args.forEach(function(arg){ newArgs.push(arg); });
 	
 	switch(command){
+	case "get_devices":
+		var waitObject = { processing: true };
+		callBackend(newArgs, function(devices){
+			if(!(devices instanceof Array)){
+				log.warn("Result of backend is not an array: " + typeof(devices));
+				callback("");
+				waitObject.processing = false;
+				return;
+			}
+			var diskWaitObject = { processing: false };
+			devices.forEach(function(device){
+				if(device.path.startsWith("/dev/td")){
+					var tDisk = new module.exports.tDisk({ minornumber: device.path.substring(7) });
+					diskWaitObject = module.exports.waitFor([ diskWaitObject, tDisk ], function(){
+						log.debug("tDisk "+tDisk.minornumber+" name loaded: "+tDisk.name);
+						device.name = tDisk.name;
+					});
+				}
+			});
+			module.exports.waitFor([ diskWaitObject ], function(){
+				callback(devices);
+			});
+		});
+		return waitObject;
+		break;
 	case "get_tdisks":
 		var waitObject = { processing: true };
 		callBackend(newArgs, function(tDisks){

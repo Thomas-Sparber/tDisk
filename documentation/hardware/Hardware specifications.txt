@@ -33,8 +33,23 @@ NOT NEEDED
 Example products:
  - http://www.compulab.co.il/products/sbcs/sbc-qs600/
  - http://www.hardkernel.com/main/products/prdt_info.php?g_code=G145457216438
+---
+research update 30.05.16: auch interessant:
+http://www.winsystems.com/product/ppm-c407/
+	-> viele sbc mit 6+ USB anschlüssen
 
+http://www.foxconnchannel.com/LatestProduct.aspx?T=NanoPC
+	-> auch mit günstigen AMD prozessoren
 
+http://www.hardkernel.com/main/products/prdt_info.php?g_code=G143452239825
+	-> hat alles was ma brauchen!!
+
+http://www.forlinx.net/
+http://www.cnx-software.com/2015/12/10/gowarrior-tiger-development-board-with-ali-m3733-soc-to-support-android-debian-and-freertos/
+http://www.96boards.org/products/ce/hikey/
+
+https://en.wikipedia.org/wiki/Comparison_of_single-board_computers
+----
 INTERESSANT
 
 odroid / hardkernel

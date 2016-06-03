@@ -475,6 +475,35 @@ function callControlBackend(command, args, callback){
 		});
 
 		return wait;
+	case "remove":
+		var minornumber = args[0];
+
+		var shareWait = { processing: true };
+		var tDisk = new module.exports.tDisk({ minornumber: minornumber });
+		tDisk.load(function(){
+			callFileshare("remove", [ tDisk.name ], function(result){
+				shareWait.processing = false;
+			});
+		});
+
+		var preRemoveWait = { processing: true };
+		module.exports.waitFor(shareWait, function(){
+			var wait = callBackend([ "tdisk_pre_remove", minornumber ], function(result){
+				if(result != "")log.warn("tDisk Backend reported an error on pre remove: " + result);
+				preRemoveWait.processing = false;
+			});
+		});
+
+		var wait = { processing: true };
+		module.exports.waitFor(preRemoveWait, function(){
+			callBackend(newArgs, function(result){
+				log.debug("Post create reported: "+result);
+				callback("");
+				wait.processing = false;
+			});
+		});
+
+		return wait;
 	default:
 		return callBackend(newArgs, callback);
 	}

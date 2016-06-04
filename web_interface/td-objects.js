@@ -387,6 +387,31 @@ function callControlBackend(command, args, callback){
 	args.forEach(function(arg){ newArgs.push(arg); });
 	
 	switch(command){
+	case "get_devices":
+		var waitObject = { processing: true };
+		callBackend(newArgs, function(devices){
+			if(!(devices instanceof Array)){
+				log.warn("Result of backend is not an array: " + typeof(devices));
+				callback("");
+				waitObject.processing = false;
+				return;
+			}
+			var diskWaitObject = { processing: false };
+			devices.forEach(function(device){
+				if(device.path.startsWith("/dev/td")){
+					var tDisk = new module.exports.tDisk({ minornumber: device.path.substring(7) });
+					diskWaitObject = module.exports.waitFor([ diskWaitObject, tDisk ], function(){
+						log.debug("tDisk "+tDisk.minornumber+" name loaded: "+tDisk.name);
+						device.name = tDisk.name;
+					});
+				}
+			});
+			module.exports.waitFor([ diskWaitObject ], function(){
+				callback(devices);
+			});
+		});
+		return waitObject;
+		break;
 	case "get_tdisks":
 		var waitObject = { processing: true };
 		callBackend(newArgs, function(tDisks){
@@ -446,6 +471,35 @@ function callControlBackend(command, args, callback){
 			callFileshare("create", [ name, mountPath ], function(result){
 				if(result != "")log.warn("Creating the fileshare for the new tDisk gave the following error: " + result);
 				callback(minornumber);
+			});
+		});
+
+		return wait;
+	case "remove":
+		var minornumber = args[0];
+
+		var shareWait = { processing: true };
+		var tDisk = new module.exports.tDisk({ minornumber: minornumber });
+		tDisk.load(function(){
+			callFileshare("remove", [ tDisk.name ], function(result){
+				shareWait.processing = false;
+			});
+		});
+
+		var preRemoveWait = { processing: true };
+		module.exports.waitFor(shareWait, function(){
+			var wait = callBackend([ "tdisk_pre_remove", minornumber ], function(result){
+				if(result != "")log.warn("tDisk Backend reported an error on pre remove: " + result);
+				preRemoveWait.processing = false;
+			});
+		});
+
+		var wait = { processing: true };
+		module.exports.waitFor(preRemoveWait, function(){
+			callBackend(newArgs, function(result){
+				log.debug("Post create reported: "+result);
+				callback("");
+				wait.processing = false;
 			});
 		});
 

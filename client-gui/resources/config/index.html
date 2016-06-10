@@ -1,0 +1,64 @@
+<html>
+	<head>
+		<title>tDisk</title>
+		<script>
+			function sendRequest(type, parameters, callback){
+				var host = window.location.hostname;
+				
+				var url = "config://"+host+"/request?type="+type;
+				if(parameters != null){
+					for(var param in parameters){
+						url += "&" + encodeURIComponent(param) + "=" + encodeURIComponent(parameters[param]);
+					}
+				}
+				
+				var xmlHttp = new XMLHttpRequest();
+				xmlHttp.open("GET", url, true);
+				xmlHttp.onreadystatechange = function() { 
+					if (xmlHttp.readyState == 4 && xmlHttp.status == 200){
+						try {
+							if(callback != null)callback(null, JSON.parse(xmlHttp.responseText));
+						} catch (e) {
+							if(callback != null)callback("Error parsing json response: " + e + " ("+xmlHttp.responseText+")", null);
+						}
+					}
+				}
+				xmlHttp.send();
+			}
+			
+			function handleError(error){
+				if(error == null)return false;
+				
+				var errorElement = document.getElementById("error");
+				error.innerHTML = error;
+				return true;
+			}
+			
+			function findTDisks(){
+				var element = document.getElementById("tdisks");
+				
+				sendRequest("find_tdisks", null, function(error, tdisks){
+					if(handleError(error))return;
+					
+					tdisks.forEach(function(tdisk){
+						var td = document.createElement("div");
+						td.innerHTML = tdisk.name + "(" + tdisk.port + ")";
+						td.onclick = function() { tDiskSelected(tdisk) };
+						element.appendChild(td);
+					});
+				});
+			}
+			
+			function tDiskSelected(tdisk){
+				sendRequest("tdisk_selected", tdisk);
+			}
+		</script>
+	</head>
+	<body onload="findTDisks()">
+		<h1>Configuration</h1>
+		<div id="tdisks">
+		
+		</div>
+		<div id="error"></div>
+	</body>
+</html>

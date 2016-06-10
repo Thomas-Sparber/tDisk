@@ -12,6 +12,7 @@ var fs = require("fs");
 var child_process = require('child_process');
 var PImage = require('pureimage');
 var streams = require('memory-streams');
+var os = require("os");
 
 module.exports.waitFor = db.waitFor;
 
@@ -387,6 +388,9 @@ function callControlBackend(command, args, callback){
 	args.forEach(function(arg){ newArgs.push(arg); });
 	
 	switch(command){
+	case "get_tdisk_name":
+		callback(os.hostname());
+		break;
 	case "get_devices":
 		var waitObject = { processing: true };
 		callBackend(newArgs, function(devices){

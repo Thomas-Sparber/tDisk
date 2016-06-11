@@ -42,7 +42,7 @@
 					
 					tdisks.forEach(function(tdisk){
 						var td = document.createElement("div");
-						td.innerHTML = tdisk.name + "(" + tdisk.port + ")";
+						td.innerHTML = tdisk.name + " (" + tdisk.communication + ")";
 						td.onclick = function() { tDiskSelected(tdisk) };
 						element.appendChild(td);
 					});

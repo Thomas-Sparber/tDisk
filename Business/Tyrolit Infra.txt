@@ -1,0 +1,7 @@
+
+- Viel physischer Speicher / Storage Systeme im Haus
+- Fast alles SSD!
+- Ansonsten "Easy Tiering" Funktion von IBM im Einsatz (oft verwendete Dateien verschieben, Caching, etc.) genau zur Spiegelung, Redundanz des Systems abgestimmt etc.
+
+- Minifeedback Infraleiter: Interessante Idee, Apple hat für MACs inzwischen genau das selbe am laufen (?) fusion drive?
+- Frage inwieweit noch interessant da SSD immer billiger werden

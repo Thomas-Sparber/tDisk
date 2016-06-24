@@ -10,7 +10,7 @@ const fs = require("fs");
 const mime = require("mime-types");
 const querystring = require("querystring");
 const ip = require("ip");
-const serialport = require("serialport");
+const serialport = require("./serialport");
 
 const tDiskFakeName = "tdisk-host-fake-name";
 
@@ -39,7 +39,7 @@ HttpHandler.prototype.send = function(request, callback){
 	request.hostname = this.hostname;
 	request.port = this.port;
 	
-	var request = http.request(request, function(response){
+	var r = http.request(request, function(response){
 		var str = '';
 
 		response.on('data', function (chunk) {
@@ -47,193 +47,27 @@ HttpHandler.prototype.send = function(request, callback){
 		});
 
 		response.on('end', function () {
-			var content = contentType.parse(request.res.headers["content-type"]);
-			callback({ mimeType: content.type, data: str });
+			var content = contentType.parse(r.res.headers["content-type"]);
+			callback(null, { mimeType: content.type, data: str });
 		});
 	});
 	
-	request.on('error', function(error){
-		console.log("Problem with request: " + error.message);
+	r.on('error', function(error){
+		callback("Problem with request: " + error.message, null);
 	});
 	
-	request.end();
-}
-
-HttpHandler.prototype.close = function(){
-	//Dummy
+	r.end();
 }
 
 var SerialHandler = function(port){
 	this.port = port;
-	this.open = false;
-	this.openCallbacks = [];
-	this.openError = null;
-	this.pending = false;
-	this.pendingCallbacks = [];
-	this.fd = null;
-	this.responseReceived = false;
-	this.response = "";
-	this.timeoutVar = null;
-	this.responseReceivedCallback = null;
-	this.endString = "<[[[[end-of-serial-request]]]]>\n";
-	this.closed = false;
-
-	var thisRef = this;
-	if(this.port.startsWith("/dev")){
-		try {
-			fs.open(this.port, "r+", function(error, fd){
-				if(error != null){
-					thisRef.openError = error;
-					return;
-				}
-				thisRef.fd = fd;
-
-				var buffer = Buffer.alloc(1);
-				var readloop = function(){
-					if(thisRef.closed)return;
-					fs.read(thisRef.fd, buffer, 0, 1, null, function(err, bytesRead, buffer){
-						if(bytesRead != 0){
-							console.log("Received data from " + thisRef.port);
-							thisRef.response += buffer.toString();
-							thisRef.responseReceived = true;
-							if(thisRef.response.endsWith(thisRef.endString)){
-								console.log("Juhuu");
-								thisRef.response = thisRef.response.substring(0, thisRef.response.length-thisRef.endString.length);
-								if(thisRef.responseReceivedCallback != null)thisRef.responseReceivedCallback();
-							}
-						}
-						readloop();
-					});
-				}
-				readloop();
-
-				thisRef.open = true;
-				thisRef.openCallbacks.forEach(function(callback){ callback(); });
-			});
-		} catch (error) {
-			this.openError = error;
-
-			this.open = true;
-			this.openCallbacks.forEach(function(callback){ callback(); });
-		}
-	}else{
-		this.fd = new serialport.SerialPort(this.port, {}, false);
-
-		this.fd.open(function(error){
-			thisRef.open = true;
-			thisRef.openCallbacks.forEach(function(callback){ callback(); });
-
-			if(error != null){
-				thisRef.openError = error;
-				return;
-			}
-
-			thisRef.fd.on('data', function(data){
-				thisRef.responseReceived = true;
-				thisRef.response += data;
-
-				if(thisRef.response.endsWith(thisRef.endString)){
-					thisRef.response = thisRef.response.substring(0, thisRef.response.length-thisRef.endString.length);
-					if(thisRef.responseReceivedCallback != null)thisRef.responseReceivedCallback();
-				}
-			});
-		});
-	}
+	this.fd = new serialport.SerialPort(this.port);
 }
 
-SerialHandler.prototype.send = function(request, callback, timeout){
-	var thisRef = this;	
-
-	if(!this.open){
-		this.openCallbacks.push(function(){
-			thisRef.send(request, callback, timeout);
-		});
-		return;
-	}
-
-	if(this.openError != null)callback(this.openError, null);
-
-	if(this.pending){
-		this.pendingCallbacks.push(function(){
-			thisRef.send(request, callback, timeout);
-		});
-		return;
-	}
-
-	this.pending = true;
-	this.responseReceived = false;
-	this.response = "";
-
-	if(timeout == null)timeout = 300000;
-
-	var finishRequest = function(error){
-		thisRef.timeoutVar = null;
-		if(thisRef.responseReceived){
-			callback(error, thisRef.response);
-		}else{
-			callback(error, null);
-		}
-
-		thisRef.pending = false;
-		thisRef.pendingCallbacks.forEach(function(callback){ callback(); });
-	};
-
-	var requestAndEnd = request + this.endString;
-	if(this.port.startsWith("/dev")){
-		try {
-			fs.write(this.fd, requestAndEnd, function(err, written, buffer){
-				if(err != null)console.log("Error writing to " + thisRef.port + ": " + err);
-				else console.log("Written to " + thisRef.port);
-				thisRef.responseReceived = false;
-				thisRef.response = "";
-			});
-		} catch (error) {
-			callback(error, null)
-		}
-	}else{
-		this.fd.write(requestAndEnd, function(err, bytesWritten) {
-			if(err)console.log("Error: ", err.message);
-		});
-	}
-
-	this.timeoutVar = setTimeout(function() {
-		console.log("Timing out (" + thisRef.port + ") request: " + request);
-		finishRequest("Timeout of " + timeout + " ms reached");
-	}, timeout);
-
-	this.responseReceivedCallback = function(){
-		if(thisRef.timeoutVar != null){
-			clearTimeout(thisRef.timeoutVar);
-		}
-		finishRequest(null);
-	}
-}
-
-SerialHandler.prototype.close = function(){
-	var thisRef = this;
-
-	if(!this.open){
-		this.openCallbacks.push(function(){
-			thisRef.close();
-		});
-		return;
-	}
-
-	if(this.openError != null)return;
-
-	if(this.pending){
-		this.pendingCallbacks.push(function(){
-			thisRef.close();
-		});
-		return;
-	}
-
-	this.closed = true;
-	if(this.port.startsWith("/dev")){
-		fs.close(this.fd);
-	}else{
-		this.fd.close();
-	}
+SerialHandler.prototype.send = function(request, callback){
+	this.fd.request(request, function(error, response){
+		callback(error, { mimeType: "text/html", data: response });
+	});
 }
 
 function setupTDiskProtocol(configuration){
@@ -248,7 +82,10 @@ function setupTDiskProtocol(configuration){
 	protocol.interceptStringProtocol('http', function(request, callback){
 		var parsed = url.parse(request.url);
 		if(parsed.hostname == tDiskFakeName){
-			handler.send(parsed, callback);
+			handler.send(parsed, function(error, response){
+				if(error != null)console.log("Error passing through HTTP request: " + error);
+				callback(response);
+			});
 		}else{
 			var request = http.request(parsed, function(response){
 				var str = '';
@@ -339,7 +176,7 @@ function findTDisks(callback){
 	var scanner = new evilscan(options);
 	 
 	scanner.on('result',function(data) {
-		var request = http.request({
+		/*var request = http.request({
 			host: data.ip,
 			port: data.port,
 			path: "/request/control/get_tdisk_name"
@@ -360,7 +197,30 @@ function findTDisks(callback){
 					});
 				}
 			});
-		}).end();
+		}).end();*/
+		
+		var client = new HttpHandler(data.ip, data.port);
+		client.send(http.request({
+			host: data.ip,
+			port: data.port,
+			path: "/request/control/get_tdisk_name"
+		}), function(error, response){
+			if(error != null)return;
+
+			var name = null;
+			try {
+				name = JSON.parse(response.data);
+			} catch(e) {
+				return;
+			}
+
+			tdisks.push({
+				communication: "Network",
+				port: data.port,
+				ip: data.ip,
+				name: name
+			});
+		});
 	});
 
 	var missing = 1;
@@ -387,20 +247,26 @@ function findTDisks(callback){
 		ports.forEach(function(p){
 			var port = new SerialHandler(p.comName);
 			port.send("/request/control/get_tdisk_name", function(error, response) {
-				if(error != null)console.log("Error writing to " + p.comName + ": " + error);
-				//if(response != null){
-					try {
-						response = JSON.parse(response);
-					} catch (error) {}
-					tdisks.push({
-						communication: "USB",
-						port: p.name,
-						ip: p.name,
-						name: response
-					});
-				//}
+				if(error != null){
+					console.log("Error writing to " + p.comName + ": " + error);
+					return;
+				}
+
+				var name = null;
+				try {
+					name = JSON.parse(response.data);
+				} catch (error) {
+					return;
+				}
+
+				tdisks.push({
+					communication: "USB",
+					port: p.name,
+					ip: p.name,
+					name: name
+				});
+
 				decrementMissing();
-				port.close();
 			}, 5000);
 		});
 	});

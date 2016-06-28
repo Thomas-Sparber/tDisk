@@ -1,14 +1,57 @@
+const fs = require("fs");
+const child_process = require('child_process');
+
+var serialportPath = null;
+var files = [ "./serialport", "serialport.exe" ];
+for(var i = 0; i < files.length; i++){
+	try {
+		fs.accessSync(files[i], fs.X_OK);
+		serialportPath = files[i];
+		console.log("Serialport backend is " + serialportPath);
+		break;
+	}catch(e){}
+}
+
+if(serialportPath == null){
+	console.log("Warning: no serialport backend is available. USB tDisks can't be managed");
+}
+
 module.exports = {
 
 	list: function(callback){
-		callback(null, [{ comName: "COM1", name: "COM1" }]);
+		//callback(null, [{ comName: "COM1", name: "COM1" }]);
+		
+		child_process.execFile(serialportPath, [ "list_serialports" ], { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
+			var ports = [];
+			stdout.split("\n\n").forEach(function(port){
+				if(port == "")return;
+
+				port = port.split("\n");
+				if(port.length != 2){
+					console.log("Invalid serial port:");
+					console.log(port);
+					return;
+				}
+
+				ports.push({
+					comName: port[0],
+					name: port[1]
+				});
+			});
+		});
 	},
-	
+
 	SerialPort: function(comName){
 		this.comName = comName;
-		
+
 		this.request = function(request, callback){
-			callback(null, "\"Testresponse\"");
+			//callback(null, "\"Testresponse\"");
+
+			var child = child_process.execFile(serialportPath, "list_serialports", { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
+				callback(null, stdout);
+			});
+
+			child.stdin.end(request);
 		}
 	}
 

@@ -65,8 +65,8 @@ var SerialHandler = function(port){
 }
 
 SerialHandler.prototype.send = function(request, callback){
-	this.fd.request(request, function(error, response){
-		callback(error, { mimeType: "text/html", data: response });
+	this.fd.request(request.path, function(error, response){
+		callback(error, { mimeType: mime.lookup(request.path), data: response });
 	});
 }
 
@@ -164,7 +164,15 @@ function createConfigWindow(finishedCallback){
 }
 
 function findTDisks(callback){
+	var missing = 0;
 	var tdisks = [];
+	
+	var decrementMissing = function(){
+		missing--;
+		if(missing == 0)
+			callback(tdisks);
+	}
+
 	var baseAddress = ip.mask(ip.address(), '255.255.255.0');
 	
 	var options = {
@@ -174,31 +182,9 @@ function findTDisks(callback){
 	};
 	 
 	var scanner = new evilscan(options);
+	missing++;
 	 
 	scanner.on('result',function(data) {
-		/*var request = http.request({
-			host: data.ip,
-			port: data.port,
-			path: "/request/control/get_tdisk_name"
-		}, function(response){
-			var name = '';
-
-			response.on('data', function (chunk) {
-				name += chunk;
-			});
-
-			response.on('end', function () {
-				if(response.statusCode == 200){
-					tdisks.push({
-						communication: "Network",
-						port: data.port,
-						ip: data.ip,
-						name: JSON.parse(name)
-					});
-				}
-			});
-		}).end();*/
-		
 		var client = new HttpHandler(data.ip, data.port);
 		client.send(http.request({
 			host: data.ip,
@@ -222,13 +208,6 @@ function findTDisks(callback){
 			});
 		});
 	});
-
-	var missing = 1;
-	var decrementMissing = function(){
-		missing--;
-		if(missing == 0)
-			callback(tdisks);
-	}
 	 
 	scanner.on('error',function(error) {
 		console.log(error);

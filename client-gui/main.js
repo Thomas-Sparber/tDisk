@@ -10,7 +10,7 @@ const fs = require("fs");
 const mime = require("mime-types");
 const querystring = require("querystring");
 const ip = require("ip");
-const serialport = require("./serialport");
+const serialport = require("./jserialport");
 
 const tDiskFakeName = "tdisk-host-fake-name";
 
@@ -38,7 +38,9 @@ var HttpHandler = function(hostname, port){
 HttpHandler.prototype.send = function(request, callback){
 	request.hostname = this.hostname;
 	request.port = this.port;
-	
+
+	var thisPtr = this;
+	console.log("Sending " + request.path + " to " + this.hostname);
 	var r = http.request(request, function(response){
 		var str = '';
 
@@ -47,8 +49,14 @@ HttpHandler.prototype.send = function(request, callback){
 		});
 
 		response.on('end', function () {
-			var content = contentType.parse(r.res.headers["content-type"]);
-			callback(null, { mimeType: content.type, data: str });
+			console.log("Finished " + request.path + " from " + thisPtr.hostname);
+			var content = "text/html";
+			try {
+				var content = contentType.parse(r.res.headers["content-type"]).type;
+			} catch (e) {
+				console.log("Warning: No content type available for request " + request.path);
+			}
+			callback(null, { mimeType: content, data: str });
 		});
 	});
 	
@@ -66,7 +74,13 @@ var SerialHandler = function(port){
 
 SerialHandler.prototype.send = function(request, callback){
 	this.fd.request(request.path, function(error, response){
-		callback(error, { mimeType: mime.lookup(request.path), data: response });
+		var mimeType = "text/html";
+
+		try {
+			if(!request.path.endsWith("/"))
+				mimeType = mime.lookup(request.path);
+		} catch (e){}
+		callback(error, { mimeType: mimeType, data: response });
 	});
 }
 
@@ -115,6 +129,10 @@ function createTDiskWindow(){
 	mainWindow.loadURL("http://"+tDiskFakeName);
 	mainWindow.on('closed', function () {
 		mainWindow = null;
+	});
+
+	mainWindow.on("ready", function(){
+		mainWindow.webcontents.openDevTools();
 	});
 }
 
@@ -169,8 +187,12 @@ function findTDisks(callback){
 	
 	var decrementMissing = function(){
 		missing--;
+		console.log("Scan object completed, " + missing + " remaining");
 		if(missing == 0)
+		{
+			console.log("Scan completed");
 			callback(tdisks);
+		}
 	}
 
 	var baseAddress = ip.mask(ip.address(), '255.255.255.0');
@@ -181,7 +203,7 @@ function findTDisks(callback){
 		status: "O"
 	};
 	 
-	var scanner = new evilscan(options);
+	/*var scanner = new evilscan(options);
 	missing++;
 	 
 	scanner.on('result',function(data) {
@@ -217,7 +239,7 @@ function findTDisks(callback){
 		decrementMissing();
 	});
 
-	scanner.run();
+	scanner.run();*/
 
 	serialport.list(function(error, ports){
 		if(error != null)console.log("Error listing serial ports: "+error);
@@ -225,16 +247,22 @@ function findTDisks(callback){
 		console.log(ports.length + " serial ports");
 		ports.forEach(function(p){
 			var port = new SerialHandler(p.comName);
-			port.send("/request/control/get_tdisk_name", function(error, response) {
+			port.send({
+				path: "/request/control/get_tdisk_name"
+			}, function(error, response) {
 				if(error != null){
 					console.log("Error writing to " + p.comName + ": " + error);
+					decrementMissing();
 					return;
 				}
+
+				console.log("Serial port response from " + p.comName + ": " + response.data);
 
 				var name = null;
 				try {
 					name = JSON.parse(response.data);
 				} catch (error) {
+					decrementMissing();
 					return;
 				}
 

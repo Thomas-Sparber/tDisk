@@ -38,21 +38,47 @@ module.exports = {
 					name: port[1]
 				});
 			});
+
+			callback(null, ports);
 		});
 	},
 
 	SerialPort: function(comName){
 		this.comName = comName;
 
+		this.currentRequests = 0;
+
+		var thisPtr = this;
 		this.request = function(request, callback){
-			//callback(null, "\"Testresponse\"");
+			//callback(null, "\"" + request + "\"");
+			//return;
 
-			var child = child_process.execFile(serialportPath, "list_serialports", { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
-				callback(null, stdout);
-			});
+			if(thisPtr.currentRequests != 0){
+				setTimeout(function(){
+					thisPtr.request(request, callback);
+				}, 100);
+				return;
+			}
 
-			child.stdin.end(request);
-		}
+			thisPtr.currentRequests++;
+			console.log("Sending " + request + " to serial port " + comName);
+
+			try {
+				var child = child_process.execFile(serialportPath, [ "request", comName ], { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
+					if(stderr != "")console.log("Serial port error: " + stderr);
+					console.log("Request " + request + " finished");
+					callback(null, stdout);
+					thisPtr.currentRequests--;
+				});
+
+				child.stdin.end(request);
+			} catch (e) {
+				console.log("Serial port error: " + e);
+				console.log("Request " + request + " finished");
+				callback(e, null);
+				thisPtr.currentRequests--;
+			}
+		};
 	}
 
 };

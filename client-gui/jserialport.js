@@ -49,7 +49,8 @@ module.exports = {
 		this.currentRequests = 0;
 
 		var thisPtr = this;
-		this.request = function(request, callback){
+		this.request = function(request, callback, timeout){
+			if(timeout == null)timeout = 1000000;
 			//callback(null, "\"" + request + "\"");
 			//return;
 
@@ -64,7 +65,7 @@ module.exports = {
 			console.log("Sending " + request + " to serial port " + comName);
 
 			try {
-				var child = child_process.execFile(serialportPath, [ "request", comName ], { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
+				var child = child_process.execFile(serialportPath, [ "--timeout="+timeout, "request", comName ], { maxBuffer: 1024*1024*500 }, function(error, stdout, stderr){
 					if(stderr != "")console.log("Serial port error: " + stderr);
 					console.log("Request " + request + " finished");
 					callback(null, stdout);

@@ -72,7 +72,7 @@ var SerialHandler = function(port){
 	this.fd = new serialport.SerialPort(this.port);
 }
 
-SerialHandler.prototype.send = function(request, callback){
+SerialHandler.prototype.send = function(request, callback, timeout){
 	this.fd.request(request.path, function(error, response){
 		var mimeType = "text/html";
 
@@ -81,7 +81,7 @@ SerialHandler.prototype.send = function(request, callback){
 				mimeType = mime.lookup(request.path);
 		} catch (e){}
 		callback(error, { mimeType: mimeType, data: response });
-	});
+	}, timeout);
 }
 
 function setupTDiskProtocol(configuration){
@@ -274,7 +274,7 @@ function findTDisks(callback){
 				});
 
 				decrementMissing();
-			}, 5000);
+			}, 1000);
 		});
 	});
 }

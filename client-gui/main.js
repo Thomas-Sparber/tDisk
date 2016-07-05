@@ -59,11 +59,11 @@ HttpHandler.prototype.send = function(request, callback){
 			callback(null, { mimeType: content, data: str });
 		});
 	});
-	
+
 	r.on('error', function(error){
 		callback("Problem with request: " + error.message, null);
 	});
-	
+
 	r.end();
 }
 
@@ -92,16 +92,22 @@ function setupTDiskProtocol(configuration){
 	}else if(configuration.communication == "USB"){
 		handler = new SerialHandler(configuration.port);
 	}
-
+var counter = 0;
 	protocol.interceptStringProtocol('http', function(request, callback){
 		var parsed = url.parse(request.url);
 		if(parsed.hostname == tDiskFakeName){
+console.log("Request");
+counter++;
+if(counter > 1){
+callback("");
+return;
+}
 			handler.send(parsed, function(error, response){
 				if(error != null)console.log("Error passing through HTTP request: " + error);
 				callback(response);
 			});
 		}else{
-			var request = http.request(parsed, function(response){
+			var r = http.request(parsed, function(response){
 				var str = '';
 
 				response.on('data', function (chunk) {
@@ -109,16 +115,16 @@ function setupTDiskProtocol(configuration){
 				});
 
 				response.on('end', function () {
-					var content = contentType.parse(request.res.headers["content-type"]);
+					var content = contentType.parse(r.res.headers["content-type"]);
 					callback({ mimeType: content.type, data: str });
 				});
 			});
 			
-			request.on('error', function(error){
+			r.on('error', function(error){
 				console.log("Problem with request: " + error.message);
 			});
 			
-			request.end();
+			r.end();
 		}
 	});
 }
@@ -203,7 +209,7 @@ function findTDisks(callback){
 		status: "O"
 	};
 	 
-	/*var scanner = new evilscan(options);
+	var scanner = new evilscan(options);
 	missing++;
 	 
 	scanner.on('result',function(data) {
@@ -239,7 +245,7 @@ function findTDisks(callback){
 		decrementMissing();
 	});
 
-	scanner.run();*/
+	scanner.run();
 
 	serialport.list(function(error, ports){
 		if(error != null)console.log("Error listing serial ports: "+error);

@@ -96,12 +96,6 @@ var counter = 0;
 	protocol.interceptStringProtocol('http', function(request, callback){
 		var parsed = url.parse(request.url);
 		if(parsed.hostname == tDiskFakeName){
-console.log("Request");
-counter++;
-if(counter > 1){
-callback("");
-return;
-}
 			handler.send(parsed, function(error, response){
 				if(error != null)console.log("Error passing through HTTP request: " + error);
 				callback(response);

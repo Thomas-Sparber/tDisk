@@ -35,24 +35,20 @@ var HttpHandler = function(hostname, port){
 	this.port = port;
 }
 
-HttpHandler.prototype.send = function(request, callback){
+HttpHandler.prototype.send = function(request, callback, timeout){
 	request.hostname = this.hostname;
 	request.port = this.port;
 
 	var thisPtr = this;
-	console.log("Sending " + request.path + " to " + this.hostname);
-	var r = http.request(request, function(response){
-		var str = '';
-
-		response.on('data', function (chunk) {
+	var r = http.request(request, function(resp){
+		var str = "";
+		resp.on('data', function(chunk){
 			str += chunk;
 		});
-
-		response.on('end', function () {
-			console.log("Finished " + request.path + " from " + thisPtr.hostname);
+		resp.on('end', function () {
 			var content = "text/html";
 			try {
-				var content = contentType.parse(r.res.headers["content-type"]).type;
+				var content = contentType.parse(resp.headers["content-type"]).type;
 			} catch (e) {
 				console.log("Warning: No content type available for request " + request.path);
 			}
@@ -60,9 +56,22 @@ HttpHandler.prototype.send = function(request, callback){
 		});
 	});
 
-	r.on('error', function(error){
+	r.on("error", function(e){
 		callback("Problem with request: " + error.message, null);
 	});
+
+	if(timeout != null){
+		r.on('socket', function (socket) {
+			socket.setTimeout(timeout);
+			socket.on('timeout', function() {
+				console.log("Request to " + thisPtr.hostname + " timed out");
+				r.abort();
+			});
+			socket.on("error", function(error){
+				console.log("Socket error " + error);
+			})
+		});
+	}
 
 	r.end();
 }
@@ -92,7 +101,7 @@ function setupTDiskProtocol(configuration){
 	}else if(configuration.communication == "USB"){
 		handler = new SerialHandler(configuration.port);
 	}
-var counter = 0;
+
 	protocol.interceptStringProtocol('http', function(request, callback){
 		var parsed = url.parse(request.url);
 		if(parsed.hostname == tDiskFakeName){
@@ -208,11 +217,11 @@ function findTDisks(callback){
 	 
 	scanner.on('result',function(data) {
 		var client = new HttpHandler(data.ip, data.port);
-		client.send(http.request({
+		client.send({
 			host: data.ip,
 			port: data.port,
 			path: "/request/control/get_tdisk_name"
-		}), function(error, response){
+		}, function(error, response){
 			if(error != null)return;
 
 			var name = null;
@@ -228,7 +237,7 @@ function findTDisks(callback){
 				ip: data.ip,
 				name: name
 			});
-		});
+		}, 1000);
 	});
 	 
 	scanner.on('error',function(error) {

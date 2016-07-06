@@ -265,6 +265,7 @@ function findTDisks(callback, connection){
 
 	if(connection != "network")
 	{
+		missing++;
 		serialport.list(function(error, ports){
 			if(error != null)console.log("Error listing serial ports: "+error);
 			missing += ports.length;
@@ -301,6 +302,7 @@ function findTDisks(callback, connection){
 					decrementMissing();
 				}, 1000);
 			});
+			decrementMissing();
 		});
 	}
 }

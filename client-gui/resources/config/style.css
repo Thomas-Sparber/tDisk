@@ -1,0 +1,91 @@
+* {
+	font-family: 'Roboto', 'Helvetica', sans-serif;
+	color: #444;
+}
+
+h1 {
+  margin-bottom: 0;
+  font-weight: lighter;
+  color: #2E11D4;
+
+}
+h2 {
+  font-size: 2em;
+  margin-top: 0;
+  padding-top: 0;
+  color: #444;  
+  font-weight: lighter;
+}
+
+h3 {
+    font-weight: lighter;
+	text-align: left;
+	margin-bottom: 0;
+}
+
+body { 
+  margin: 2em; 
+}
+body, input[text], button { 
+  color: #888;  
+}
+
+#usb, #network {
+	display: inline-block;
+	vertical-align: top;
+}
+
+.svg-link {
+	display: inline-block;
+	width: 100px;
+	height: 100px;
+	border-radius: 100px;
+	margin: 6px;
+}
+
+.svg-link div {
+	border-radius: 100px;
+	border: 6px solid black;
+	width: 100%;
+	height: 100%;
+	position: relative;
+	top: -6px;
+	left: -6px;
+}
+
+.svg-link .loading {
+	border: 6px dotted #6C58D9;
+	transition: rotate 10s;
+	animation: loading 20s linear infinite;
+}
+
+.svg-link div:hover {
+	border: 6px solid #6C58D9;
+	/*-webkit-filter: blur(3px);
+	filter: blur(3px);*/
+}
+
+#usb .svg-link {
+	background: url(media/usb-no-border.svg);
+	background-size: 100% 100%;
+}
+
+#network .svg-link {
+	background: url(media/network-no-border.svg);
+	background-size: 100% 100%;
+}
+
+.tdisks {
+	text-align: left;
+	margin-top: 10px;
+}
+
+@keyframes loading {
+	0% {
+		transform: rotate(0deg);
+	}
+
+	100% {
+		transform: rotate(360deg);
+	}
+}

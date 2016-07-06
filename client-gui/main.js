@@ -57,7 +57,7 @@ HttpHandler.prototype.send = function(request, callback, timeout){
 	});
 
 	r.on("error", function(e){
-		callback("Problem with request: " + error.message, null);
+		callback("Problem with request: " + e.message, null);
 	});
 
 	if(timeout != null){
@@ -157,7 +157,7 @@ function createConfigWindow(finishedCallback){
 			case "find_tdisks":
 				findTDisks(function(tdisks){
 					callback({ data: JSON.stringify(tdisks) });
-				});
+				}, query["connection"]);
 				break;
 			case "tdisk_selected":
 				finishedCallback({
@@ -190,7 +190,9 @@ function createConfigWindow(finishedCallback){
 	});
 }
 
-function findTDisks(callback){
+function findTDisks(callback, connection){
+	if(connection == null)connection = "all";
+
 	var missing = 0;
 	var tdisks = [];
 	
@@ -211,79 +213,94 @@ function findTDisks(callback){
 		port: "80,8080",
 		status: "O"
 	};
-	 
-	var scanner = new evilscan(options);
-	missing++;
-	 
-	scanner.on('result',function(data) {
-		var client = new HttpHandler(data.ip, data.port);
-		client.send({
-			host: data.ip,
-			port: data.port,
-			path: "/request/control/get_tdisk_name"
-		}, function(error, response){
-			if(error != null)return;
 
-			var name = null;
-			try {
-				name = JSON.parse(response.data);
-			} catch(e) {
-				return;
-			}
+	if(connection != "usb")
+	{
+		var scanner = new evilscan(options);
+		missing++;
+		 
+		scanner.on('result',function(data) {
+			missing++;
 
-			tdisks.push({
-				communication: "Network",
+			var client = new HttpHandler(data.ip, data.port);
+			client.send({
+				host: data.ip,
 				port: data.port,
-				ip: data.ip,
-				name: name
-			});
-		}, 1000);
-	});
-	 
-	scanner.on('error',function(error) {
-		console.log(error);
-	});
-	 
-	scanner.on('done',function() {
-		decrementMissing();
-	});
-
-	scanner.run();
-
-	serialport.list(function(error, ports){
-		if(error != null)console.log("Error listing serial ports: "+error);
-		missing += ports.length;
-		console.log(ports.length + " serial ports");
-		ports.forEach(function(p){
-			var port = new SerialHandler(p.comName);
-			port.send({
 				path: "/request/control/get_tdisk_name"
-			}, function(error, response) {
+			}, function(error, response){
 				if(error != null){
-					console.log("Error writing to " + p.comName + ": " + error);
 					decrementMissing();
 					return;
 				}
-
-				console.log("Serial port response from " + p.comName + ": " + response.data);
 
 				var name = null;
 				try {
 					name = JSON.parse(response.data);
-				} catch (error) {
+				} catch(e) {
 					decrementMissing();
 					return;
 				}
 
+				console.log("tDisk found: " + name);
 				tdisks.push({
-					communication: "USB",
-					port: p.name,
-					ip: p.name,
+					communication: "Network",
+					port: data.port,
+					ip: data.ip,
 					name: name
 				});
-
 				decrementMissing();
 			}, 1000);
 		});
-	});
+		 
+		scanner.on('error',function(error) {
+			console.log(error);
+		});
+		 
+		scanner.on('done',function() {
+			decrementMissing();
+		});
+
+		scanner.run();
+	}
+
+	if(connection != "network")
+	{
+		serialport.list(function(error, ports){
+			if(error != null)console.log("Error listing serial ports: "+error);
+			missing += ports.length;
+			console.log(ports.length + " serial ports");
+			ports.forEach(function(p){
+				var port = new SerialHandler(p.comName);
+				port.send({
+					path: "/request/control/get_tdisk_name"
+				}, function(error, response) {
+					if(error != null){
+						console.log("Error writing to " + p.comName + ": " + error);
+						decrementMissing();
+						return;
+					}
+
+					console.log("Serial port response from " + p.comName + ": " + response.data);
+
+					var name = null;
+					try {
+						name = JSON.parse(response.data);
+					} catch (error) {
+						decrementMissing();
+						return;
+					}
+
+					console.log("tDisk found: " + name);
+					tdisks.push({
+						communication: "USB",
+						port: p.name,
+						ip: p.name,
+						name: name
+					});
+
+					decrementMissing();
+				}, 1000);
+			});
+		});
+	}
 }

@@ -133,7 +133,7 @@ function setupTDiskProtocol(configuration){
 }
 
 function createTDiskWindow(){
-	mainWindow = new BrowserWindow({width: 800, height: 600});
+	mainWindow = new BrowserWindow({width: 800, height: 600, icon: __dirname + '/resources/icon.ico'});
 	mainWindow.setMenuBarVisibility(false);
 	mainWindow.loadURL("http://"+tDiskFakeName);
 	mainWindow.on('closed', function () {
@@ -182,7 +182,7 @@ function createConfigWindow(finishedCallback){
 		}
 	});
 
-	configWindow = new BrowserWindow({width: 800, height: 600});
+	configWindow = new BrowserWindow({width: 800, height: 600, icon: __dirname + '/resources/icon.ico'});
 	configWindow.setMenuBarVisibility(false);
 	configWindow.loadURL("config://cfg/index.html");
 	configWindow.on('closed', function () {

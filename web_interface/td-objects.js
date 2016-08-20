@@ -703,15 +703,22 @@ function getSectorImage(tdisk, args, callback){
 
 			var len;
 			var r = 0, g = 0, b = 0;
-			for(len = 0; len < buffer[x].length; len++){
-				r += buffer[x][len].r;
-				g += buffer[x][len].g;
-				b += buffer[x][len].b;
+			if(buffer[x] == null){
+				buf[0] = noDiskColor.r;
+				buf[1] = noDiskColor.g;
+				buf[2] = noDiskColor.b;
+				buf[3] = 0;
+			}else{
+				for(len = 0; len < buffer[x].length; len++){
+					r += buffer[x][len].r;
+					g += buffer[x][len].g;
+					b += buffer[x][len].b;
+				}
+				buf[0] = parseInt(r / buffer[x].length);
+				buf[1] = parseInt(g / buffer[x].length);
+				buf[2] = parseInt(b / buffer[x].length);
+				buf[3] = 255;
 			}
-			buf[0] = parseInt(r / buffer[x].length);
-			buf[1] = parseInt(g / buffer[x].length);
-			buf[2] = parseInt(b / buffer[x].length);
-			buf[3] = 255;
 
 			ctx._strokeColor = "0x" + buf.toString("hex");
 				

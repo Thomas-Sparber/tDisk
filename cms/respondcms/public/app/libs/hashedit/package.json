@@ -1,0 +1,89 @@
+{
+  "_args": [
+    [
+      "hashedit@0.5.15",
+      "/var/www/html/respond-dev"
+    ]
+  ],
+  "_from": "hashedit@0.5.15",
+  "_id": "hashedit@0.5.15",
+  "_inCache": true,
+  "_installable": true,
+  "_location": "/hashedit",
+  "_nodeVersion": "0.10.25",
+  "_npmOperationalInternal": {
+    "host": "packages-16-east.internal.npmjs.com",
+    "tmp": "tmp/hashedit-0.5.15.tgz_1470880128662_0.6905802593100816"
+  },
+  "_npmUser": {
+    "email": "matt@matthewsmith.com",
+    "name": "madoublet"
+  },
+  "_npmVersion": "3.7.5",
+  "_phantomChildren": {},
+  "_requested": {
+    "name": "hashedit",
+    "raw": "hashedit@0.5.15",
+    "rawSpec": "0.5.15",
+    "scope": null,
+    "spec": "0.5.15",
+    "type": "version"
+  },
+  "_requiredBy": [
+    "/"
+  ],
+  "_shasum": "a25d795a396add84a6403bfa50bf26facefd3057",
+  "_shrinkwrap": null,
+  "_spec": "hashedit@0.5.15",
+  "_where": "/var/www/html/respond-dev",
+  "author": {
+    "name": "Matthew Smith"
+  },
+  "bugs": {
+    "url": "https://github.com/madoublet/hashedit/issues"
+  },
+  "dependencies": {
+    "dropzone": "4.3.0",
+    "sortablejs": "1.4.2"
+  },
+  "description": "A visual editor for websites.",
+  "devDependencies": {
+    "gulp": "github:gulpjs/gulp#4.0",
+    "gulp-concat": "^2.6.0",
+    "gulp-minify": "0.0.5",
+    "gulp-minify-css": "^1.2.4",
+    "gulp-rename": "^1.2.2"
+  },
+  "directories": {
+    "example": "examples"
+  },
+  "dist": {
+    "shasum": "a25d795a396add84a6403bfa50bf26facefd3057",
+    "tarball": "https://registry.npmjs.org/hashedit/-/hashedit-0.5.15.tgz"
+  },
+  "gitHead": "4e15af33537e484d17af2323acc99e1217dfe347",
+  "homepage": "https://github.com/madoublet/hashedit#readme",
+  "keywords": [
+    "js",
+    "editor"
+  ],
+  "license": "MIT",
+  "main": "js/hashedit.js",
+  "maintainers": [
+    {
+      "email": "matt@matthewsmith.com",
+      "name": "madoublet"
+    }
+  ],
+  "name": "hashedit",
+  "optionalDependencies": {},
+  "readme": "ERROR: No README data found!",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/madoublet/hashedit.git"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "version": "0.5.15"
+}

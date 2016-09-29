@@ -694,6 +694,29 @@ function getSectorImage(tdisk, args, callback){
 		for(var i = sectors.length-1; i >= 0; i--){
 			functions[args[0]](sectors[i]);
 		}
+		
+		var legend = [];
+		switch(args[0]){
+		case "access_count":
+			legend = [
+				{ color: "#" + new Buffer([ highAccessColor.r, highAccessColor.g, highAccessColor.b ]).toString("hex"), name: maxAccessCount },
+				{ color: "#" + new Buffer([ lowAccessColor.r, lowAccessColor.g, lowAccessColor.b ]).toString("hex"), name: minAccessCount },
+				{ color: "#" + new Buffer([ noDiskColor.r, noDiskColor.g, noDiskColor.b ]).toString("hex"), name: "Unused" }
+			];
+			break;
+		case "disks":
+			for(var i = 0; i < diskColors.length; i++){
+				legend.push({ color: "#" + new Buffer([ diskColors[i].r, diskColors[i].g, diskColors[i].b ]).toString("hex"), name: i });
+			}
+			break;
+		case "access_sorted":
+			legend = [
+				{ color: "#" + new Buffer([ highAccessColor.r, highAccessColor.g, highAccessColor.b ]).toString("hex"), name: maxAccessCount },
+				{ color: "#" + new Buffer([ lowAccessColor.r, lowAccessColor.g, lowAccessColor.b ]).toString("hex"), name: minAccessCount },
+				{ color: "#" + new Buffer([ noDiskColor.r, noDiskColor.g, noDiskColor.b ]).toString("hex"), name: "Unused" }
+			];
+			break;
+		}
 
 		var buf = new Buffer(4);
 		for(var x = 0; x < buffer.length; x++){
@@ -730,7 +753,7 @@ function getSectorImage(tdisk, args, callback){
 		
 		var out = new streams.WritableStream();
 		PImage.encodeJPEG(img1, out, function(err) {
-		    callback({ data: 'data:image/jpeg;base64,' + out.toBuffer().toString("base64") });
+		    callback({ legend: legend, data: 'data:image/jpeg;base64,' + out.toBuffer().toString("base64") });
 		});
 	});
 }

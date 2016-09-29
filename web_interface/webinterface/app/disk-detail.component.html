@@ -17,14 +17,34 @@
 			</ul>
 		</div>
 		<div>
+			<style>
+			.legend span {
+				display: inline-block;
+				width: 15px;
+				height: 15px;
+				border: 1px solid black;
+			}
+			</style>
 			<label>Sector Image (Rot: Viele Zugriffe)</label>
 			<div class="row">
-				<img [src]="sectorimage" class="col-12"/>
+				<img [src]="sectorimage.data" class="col-12"/>
+				<ul class="legend">
+					<li *ngFor="#legend of sectorimage.legend">
+						<span [style]="'background-color: '+legend.color"></span>
+						{{legend.name}}
+					</li>
+				</ul>
 			</div>
 			<br>
 			<label>Sector Disk Image  (Wo auf welcher Festplatte welcher Sektor gespeichert ist)</label>
 			<div class="row">
-				<img [src]="sectordiskimage" class="col-12"/>
+				<img [src]="sectordiskimage.data" class="col-12"/>
+				<ul class="legend">
+					<li *ngFor="#legend of sectordiskimage.legend">
+						<span [style]="'background-color: '+legend.color"></span>
+						{{disk.internal_devices[legend.name].name}}
+					</li>
+				</ul>
 			</div>
 		</div>
 		<button (click)="goBack()">Back</button>

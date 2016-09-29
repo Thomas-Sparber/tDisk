@@ -1,5 +1,6 @@
 import	{Disk}				from	'./disk';
 import	{DiskService}		from	'./disk.service';
+import {DiskImage, DiskImageLegend} from './disk-detail-image';
 import	{RouteParams}		from	'angular2/router';
 import	{Component, OnInit}	from	'angular2/core';
 
@@ -14,8 +15,8 @@ import	{Component, OnInit}	from	'angular2/core';
 
 export class DiskDetailComponent implements OnInit {
     disk: Disk;
-    sectorimage: string;
-    sectordiskimage: string;
+    sectorimage: DiskImage;
+    sectordiskimage: DiskImage;
 	
 	constructor(
 		private _diskService: DiskService,

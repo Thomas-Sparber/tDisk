@@ -1,5 +1,6 @@
 import {Device} from './device';
 import {Disk} from './disk';
+import {DiskImage, DiskImageLegend} from './disk-detail-image';
 import {Injectable} from 'angular2/core';
 import {Http, Response} from 'angular2/http';
 import {Observable}     from 'rxjs/Observable'
@@ -47,13 +48,13 @@ export class DiskService {
 
     getSectorImage(minornumber: number) {
         return this.http.get('/request/tdisk/' + minornumber + '/sector_image')
-            .map(res => <string>res.json().data)
+            .map(res => <DiskImage>res.json())
             .catch(this.handleError);
     }
 
     getSectorDiskImage(minornumber: number) {
         return this.http.get('/request/tdisk/' + minornumber + '/sector_image/disks')
-            .map(res => <string>res.json().data)
+            .map(res => <DiskImage>res.json())
             .catch(this.handleError);
     }
 

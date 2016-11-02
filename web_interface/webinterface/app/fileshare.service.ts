@@ -9,10 +9,10 @@ export class FileshareService {
 
     constructor(private http: Http) { }
 
-    /*private handleError(error: Response) {
+    private handleError(error: Response) {
         console.error(error);
         return Observable.throw(error.json().error || 'Server error');
-    }*/
+    }
 
     listFileshares() {
         return this.http.get('request/fileshare/list_fileshares')

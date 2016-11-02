@@ -19,8 +19,10 @@ export class NewDisk implements OnInit{
     errorMessage: string;
     name: string;
     blocksize: number = 2097152;
+    selectedDevice: Device = null;
     selecteddevices: Device[] = [];
 	active: boolean = false;
+    showMountedDevices: boolean = false;
    
     constructor(
         private _router: Router,
@@ -35,7 +37,7 @@ export class NewDisk implements OnInit{
     }
 
     Save() {
-        /*Möglichkeit 1
+        /*Mï¿½glichkeit 1
         let devicestosave: string[];
         for (var i = 0; i < this.selecteddevices.length; i++) {
             devicestosave.push(this.selecteddevices[i].path);
@@ -47,15 +49,32 @@ export class NewDisk implements OnInit{
         //this._diskService.createDisk(this.name, this.blocksize, devicestosave);*/
 
         this._diskService.createDisk(this.name, this.blocksize, this.selecteddevices.map(device => encodeURIComponent(device.path))).subscribe(minornumber => {
-                this._router.navigate(['DiskDetail', { minornumber: minornumber }]);
-            });
+            this._router.navigate(['DiskDetail', { minornumber: minornumber }]);
+        });
 
     }
 
-    SelectDevice(device:Device) {
+    DeviceOrSubDeviceIsMounted(device: Device) {
+        if(device.mounted == true)return true;
+
+        for(let i = 0; i < device.subdevices.length; i++) {
+            let isMounted: boolean = this.DeviceOrSubDeviceIsMounted(device.subdevices[i]);
+            if(isMounted == true)return true;
+        }
+
+        return false;
+    }
+
+    SelectDevice(device: Device) {
+        if(this.selectedDevice != device && device.subdevices.length != 0) {
+            this.selectedDevice = device;
+            return;
+        }
+
 		this.active = true;
         this.selecteddevices.push(device),
         this.devices = this.devices.filter(d => d != device);   //filter (=einblend)function erstellt neues arry, filtert elemente raus die innerhalb der ( ) true ergben
+        this.selectedDevice = null;
     }
 
     DeselectDevice(device: Device) {

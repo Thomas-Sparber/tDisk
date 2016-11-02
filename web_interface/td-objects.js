@@ -542,7 +542,7 @@ function callTDiskBackend(command, tdisk, args, callback){
 							return;
 						}
 						info.performance = (info.performance.avg_read_time_cycles + info.performance.avg_write_time_cycles) / 2;
-						tDisk.internal_devices.push(info);
+						tDisk.internal_devices[info.disk-1] = info;
 					});
 					wait.push(newW);
 				}

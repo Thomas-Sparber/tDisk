@@ -14,6 +14,7 @@ import	{Component, OnInit}	from	'angular2/core';
 })
 
 export class DiskDetailComponent implements OnInit {
+    minornumber: number;
     disk: Disk;
     sectorimage: DiskImage;
     sectordiskimage: DiskImage;
@@ -24,25 +25,32 @@ export class DiskDetailComponent implements OnInit {
 	}
 	
 	ngOnInit() {
-        let minornumber = +this._routeParams.get('minornumber');		//route paramater string, id number -> convert string2nr with +
-        this._diskService.getDisk(minornumber)
+        this.minornumber = +this._routeParams.get('minornumber');		//route paramater string, id number -> convert string2nr with +
+
+        this._diskService.getDisk(this.minornumber)
             .subscribe(disk => this.disk = disk);
 
-        this._diskService.getSectorImage(minornumber)
-            .subscribe(sectorimage => this.sectorimage = sectorimage);
+        this.loadSectorImage();
 
-        this._diskService.getSectorDiskImage(minornumber)
-            .subscribe(sectordiskimage => this.sectordiskimage = sectordiskimage);
- 
+        this.loadSectorDiskImage();
 	}
+
+    loadSectorImage() {
+        this._diskService.getSectorImage(this.minornumber)
+            .subscribe(sectorimage => this.sectorimage = sectorimage);
+    }
+
+    loadSectorDiskImage() {
+        this._diskService.getSectorDiskImage(this.minornumber)
+            .subscribe(sectordiskimage => this.sectordiskimage = sectordiskimage);
+    }
 	
 	goBack() {
 		window.history.back();
     }
 
-    deleteDisk() {  //Aufruf fürs html., könnte sonst wie heißen
-        let minornumber = +this._routeParams.get('minornumber');		//route paramater string, id number -> convert string2nr with +
-        this._diskService.deleteDisk(minornumber)
+    deleteDisk() {  //Aufruf fï¿½rs html., kï¿½nnte sonst wie heiï¿½en
+        this._diskService.deleteDisk(this.minornumber)
             .subscribe(res => alert(res));
     }
 

@@ -27,7 +27,7 @@
 			</style>
 			<label>Sector Image (Rot: Viele Zugriffe)</label>
 			<div class="row" *ngIf="sectorimage">
-				<img [src]="sectorimage.data" class="col-12"/>
+				<img [src]="sectorimage.data" class="col-12" (click)="loadSectorImage()" />
 				<ul class="legend">
 					<li *ngFor="#legend of sectorimage.legend">
 						<span [style]="'background-color: '+legend.color"></span>
@@ -38,7 +38,7 @@
 			<br>
 			<label>Sector Disk Image  (Wo auf welcher Festplatte welcher Sektor gespeichert ist)</label>
 			<div class="row" *ngIf="sectordiskimage">
-				<img [src]="sectordiskimage.data" class="col-12"/>
+				<img [src]="sectordiskimage.data" class="col-12" (click)="loadSectorDiskImage()"/>
 				<ul class="legend">
 					<li *ngFor="#legend of sectordiskimage.legend">
 						<span [style]="'background-color: '+legend.color"></span>

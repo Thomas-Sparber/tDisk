@@ -12,9 +12,14 @@
 		</div>
 		<div>
 			<label>Internal Devices:</label>
-			<ul>
-				<li *ngFor="#device of disk.internal_devices">{{device.name}} {{device.performance}}</li>
-			</ul>
+			<table>
+				<tr *ngFor="#device of disk.internal_devices">
+					<td> {{device.name}} </td>
+					<td> Read: {{device.bytes_read}} </td>
+					<td> Written: {{device.bytes_written}} </td>
+					<td> {{(device.bytes_read + device.bytes_written) * 100 / totalReadWritten}} % </td>
+				</tr>
+			</table>
 		</div>
 		<div>
 			<style>

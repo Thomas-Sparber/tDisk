@@ -1,4 +1,5 @@
 import	{Disk}				from	'./disk';
+import	{Device}			from	'./device';
 import	{DiskService}		from	'./disk.service';
 import {DiskImage, DiskImageLegend} from './disk-detail-image';
 import	{RouteParams}		from	'angular2/router';
@@ -18,6 +19,7 @@ export class DiskDetailComponent implements OnInit {
     disk: Disk;
     sectorimage: DiskImage;
     sectordiskimage: DiskImage;
+	totalReadWritten: number;
 	
 	constructor(
 		private _diskService: DiskService,
@@ -28,7 +30,10 @@ export class DiskDetailComponent implements OnInit {
         this.minornumber = +this._routeParams.get('minornumber');		//route paramater string, id number -> convert string2nr with +
 
         this._diskService.getDisk(this.minornumber)
-            .subscribe(disk => this.disk = disk);
+            .subscribe(disk => {
+            	this.disk = disk;
+				this.totalReadWritten = this.getTotalReadWritten();
+			});
 
         this.loadSectorImage();
 
@@ -44,6 +49,15 @@ export class DiskDetailComponent implements OnInit {
         this._diskService.getSectorDiskImage(this.minornumber)
             .subscribe(sectordiskimage => this.sectordiskimage = sectordiskimage);
     }
+
+	getTotalReadWritten() {
+		var total: number = 0;
+		this.disk.internal_devices.forEach((device: Device) => {
+			total += device.bytes_read;
+			total += device.bytes_written;
+		});
+		return total;
+	}
 	
 	goBack() {
 		window.history.back();

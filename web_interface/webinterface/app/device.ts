@@ -5,6 +5,8 @@ export interface Device {
     performance: number;
     path: string;
     size: number;
+    bytes_read: number;
+    bytes_written: number;
     available: number;
     mounted: boolean;
     mountPoint: string;

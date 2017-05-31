@@ -1,5 +1,0 @@
-
-@me
-
-	flexbox statt float.. @media screen obsolet?
-	usb icon 444 einfärben!

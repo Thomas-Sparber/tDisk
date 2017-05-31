@@ -1,2 +1,0 @@
-Flashspeicher zur Archivierung
-Und wie gut eignen sich USB-Speichersticks als Langzeitspeicher? Im Grunde genommen sehr gut. Flashspeicher sind lediglich von dem Verschleiß bedroht, der direkt beim Beschreiben der Speicherzellen entsteht. Die Hersteller garantieren allerdings 100.000 und mehr Schreibzyklen - wer seinen USB-Stick also lediglich als Langzeitspeicher nutzen möchte und ihn nur gelegentlich neu beschreibt, wird niemals an die Grenzen der Haltbarkeit stoßen.

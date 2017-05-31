@@ -1,4 +1,0 @@
-http://thomas.sparber.eu/wordpress/
-
-user: tdisk
-password tdisk123

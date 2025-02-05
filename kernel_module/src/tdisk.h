@@ -19,12 +19,14 @@
 #include <linux/blk-mq.h>
 #include <linux/blkdev.h>
 #include <linux/cdrom.h>
+#include <linux/compat.h>
 #include <linux/delay.h>
 #include <linux/kthread.h>
 #include <linux/list.h>
 #include <linux/list_sort.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/pagemap.h>
 #include <linux/sort.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
@@ -187,6 +189,10 @@ struct tdisk {
 	int access_count_resort;		//Keeps track if the access_count was updated during a file request and needs to be resorted
 
 	struct debug_struct debug;	//Used to save debugging info
+
+#if LINUX_VERSION_CODE > KERNEL_VERSION(5,4,290)
+	struct mutex			open_mutex;
+#endif //LINUX_VERSION_CODE > KERNEL_VERSION(5,4,290)
 };
 
 /**

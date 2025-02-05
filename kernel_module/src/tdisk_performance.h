@@ -27,11 +27,10 @@
   * over the last (1 << MEASURE_RECORDS_SHIFT)
   * requests
  **/
-inline static void update_performance(int direction, struct timespec *startTime, struct timespec *endTime, unsigned int length, struct device_performance *perf)
+inline static void update_performance(int direction, u64 startTime, u64 endTime, unsigned int length, struct device_performance *perf)
 {
 	unsigned long diff;
-	unsigned long long time = (endTime->tv_sec-startTime->tv_sec) * 1000000000 + (endTime->tv_nsec-startTime->tv_nsec);
-	//time *= 1024;
+	unsigned long long time = endTime - startTime;
 	__div64_32(&time, length);
 
 	if(perf == NULL)return;

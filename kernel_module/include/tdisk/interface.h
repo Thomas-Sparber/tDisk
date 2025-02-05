@@ -15,7 +15,7 @@
 
 #define DRIVER_NAME "tDisk"
 #define DRIVER_MAJOR_VERSION 1
-#define DRIVER_MINOR_VERSION 0
+#define DRIVER_MINOR_VERSION 1
 
 #define TO_XSTRING(s) TO_STRING(s)
 #define TO_STRING(s) #s

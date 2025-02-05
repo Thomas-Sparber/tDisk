@@ -19,6 +19,10 @@
 kernel_module/src/tdisk_tools_config.h
 Module.symvers
 modules.order
+kernel_module/.Module.symvers.cmd
+kernel_module/.modules.order.cmd
+kernel_module/.tdisk.mod.cmd
+kernel_module/tdisk.mod
 
 # Test (fake) disks
 big_disk

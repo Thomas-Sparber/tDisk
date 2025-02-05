@@ -1,5 +1,5 @@
-obj-m := tdisk.o tdisk_tools.o
-# tdisk_all_in_one.o
+obj-m := tdisk.o
+
 ccflags-y := -O3 -I$(shell dirname $(realpath $(lastword $(MAKEFILE_LIST))))/include \
 	-Wall \
 	-Wextra \
@@ -27,17 +27,6 @@ ccflags-y := -O3 -I$(shell dirname $(realpath $(lastword $(MAKEFILE_LIST))))/inc
 	-Waggregate-return
 
 tdisk-objs := \
-	src/tdisk.o \
-	src/tdisk_control.o \
-	src/tdisk_debug.o \
-	src/tdisk_nl.o
-
-tdisk_tools-objs := \
-	src/helpers.o \
-	src/tdisk_tools.o \
-	src/worker_timeout.o
-
-tdisk_all_in_one-objs := \
 	src/helpers.o \
 	src/tdisk.o \
 	src/tdisk_control.o \
@@ -63,8 +52,8 @@ check_kernel_symbols:
 	@echo "#endif //TDISK_TOOLS_CONFIG_H"						>> src/tdisk_tools_config.h
 
 module:
-	@$(MAKE) -C /lib/modules/$(shell uname -r)/build SUBDIRS=$(shell pwd) $(MAKE_OPTS) modules
+	@$(MAKE) -C /lib/modules/$(shell uname -r)/build M=$(shell pwd) $(MAKE_OPTS) modules
 
 clean:
-	@$(MAKE) -C /lib/modules/$(shell uname -r)/build SUBDIRS=$(shell pwd) clean
+	@$(MAKE) -C /lib/modules/$(shell uname -r)/build M=$(shell pwd) clean
 

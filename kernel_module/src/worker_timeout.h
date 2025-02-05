@@ -11,6 +11,7 @@
 #include <tdisk/config.h>
 
 #pragma GCC system_header
+#include <linux/completion.h>
 #include <linux/freezer.h>
 #include <linux/kthread.h>
 

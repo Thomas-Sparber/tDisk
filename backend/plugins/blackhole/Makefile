@@ -15,7 +15,7 @@ all: bin blackhole
 
 -include $(DEPS)
 
-blackhole: $(OBJECTS) libplugin-base.so libnl-3.so libnl-genl-3.so
+blackhole: $(OBJECTS) libplugin-base.so
 	@echo "Linking" $@
 	@$(CXX) -o $@ $(OBJECTS) $(LDFLAGS)
 
@@ -32,14 +32,6 @@ bin:
 
 libplugin-base.so:
 	@ln -s ../base/$@ .
-
-libnl-3.so:
-	@ln -s ../../libs/libnl/lib/.libs/libnl-3.so.200 .
-	@ln -s libnl-3.so.200 libnl-3.so
-
-libnl-genl-3.so:
-	@ln -s ../../libs/libnl/lib/.libs/libnl-genl-3.so.200 .
-	@ln -s libnl-genl-3.so.200 libnl-genl-3.so
 
 clean:
 	@echo "Cleaning"

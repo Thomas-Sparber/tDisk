@@ -17,7 +17,7 @@ all: bin dropbox
 
 -include $(DEPS)
 
-dropbox: $(OBJECTS) liboauthcpp.so libplugin-base.so
+dropbox: $(OBJECTS) liboauthcpp.so libplugin-base.so libjsoncpp.so
 	@echo "Linking" $@
 	@$(CXX) -o $@ $(OBJECTS) $(LDFLAGS)
 
@@ -35,9 +35,12 @@ bin:
 liboauthcpp.so:
 	@ln -s ../../libs/liboauthcpp/build/$@ .
 
+libjsoncpp.so:
+	@ln -s ../../libs/jsoncpp/build/lib/$@ .
+
 libplugin-base.so:
 	@ln -s ../base/$@ .
 
 clean:
 	@echo "Cleaning"
-	@rm -rf bin/*.o bin/*.d dropbox liboauthcpp.so libplugin-base.so
+	@rm -rf bin/*.o bin/*.d dropbox liboauthcpp.so libplugin-base.so libjsoncpp.so

@@ -12,7 +12,7 @@
 #include "tdisk_device_operations.h"
 #include "tdisk_performance.h"
 
-#define COMPARE 1410
+#define TD_COMPARE 1410
 
 #define DEFAULT_WORKER_TIMEOUT (HZ)
 #define DEFAULT_SECONDARY_WORK_DELAY 2
@@ -72,7 +72,7 @@ static void td_stop_worker_thread(struct tdisk *td);
 static enum worker_status td_queue_work(void *private_data, struct kthread_work *work);
 
 static int TD_MAJOR = 0;
-MODULE_LICENSE("tDisk");
+MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Thomas Sparber <thomas@sparber.eu>");
 MODULE_DESCRIPTION(DRIVER_NAME " Driver");
 MODULE_ALIAS_BLOCKDEV_MAJOR(TD_MAJOR);
@@ -94,7 +94,12 @@ static int td_flush(struct tdisk *td)
 	int err = 0;
 	struct request *rq;
 
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,15,178)
 	rq = blk_get_request(td->queue, 0, GFP_KERNEL);
+#else
+        rq = blk_mq_alloc_request(td->queue, 0, GFP_KERNEL);
+#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(5,15,178)
+
 	if(IS_ERR(rq))
 	{
 		err = -ENOMEM;
@@ -103,16 +108,26 @@ static int td_flush(struct tdisk *td)
 
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(3,19,0)
 	rq->cmd_type = REQ_TYPE_SPECIAL;
-#else
+#elif LINUX_VERSION_CODE <= KERNEL_VERSION(4,10,17)
 	rq->cmd_type = REQ_TYPE_DRV_PRIV;
 #endif //LINUX_VERSION_CODE <= KERNEL_VERSION(3,19,0)
 
 	rq->cmd_flags = REQ_FLUSH;
 	rq->bio = rq->biotail = NULL;
 
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,11,22)
 	blk_execute_rq(td->queue, td->kernel_disk, rq, false);
+#elif LINUX_VERSION_CODE <= KERNEL_VERSION(5,16,20)
+        blk_execute_rq(td->kernel_disk, rq, false);
+#else
+        blk_execute_rq(rq, false);
+#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(5,11,22)
 
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,15,178)
  	blk_put_request(rq);
+#else
+        blk_mq_free_request(rq);
+#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(5,15,178)
 
  out:
 	return err;
@@ -221,7 +236,7 @@ int td_write_index_to_disk(struct tdisk *td, sector_t logical_sector, tdisk_inde
   *  - READ: reads the physical sector index for the given logical sector
   *  - WRITE: stores the given physical sector index for the given logical
   *    sector. The data are also stored to each physical disk
-  *  - COMPARE: Compares the given physical sector index with the actual one.
+  *  - TD_COMPARE: Compares the given physical sector index with the actual one.
   *    This is useful to compare individual disks for consistency.
   * The flag do_disk_operation can be used to define whether the data
   * should be written or not. Usually it is a good idea to write the data
@@ -250,7 +265,7 @@ int td_perform_index_operation(struct tdisk *td, int direction, sector_t logical
 	//index operation
 	if(direction == READ)
 		(*physical_sector) = (*actual);
-	else if(direction == COMPARE)
+	else if(direction == TD_COMPARE)
 	{
 		if(physical_sector->disk != actual->disk || physical_sector->sector != actual->sector)
 			ret = -1;
@@ -835,12 +850,12 @@ static bool td_move_one_sector(struct tdisk *td)
 
 void td_measure_device_performance(struct td_internal_device *device, loff_t size)
 {
-	struct timespec startTime;
-	struct timespec endTime;
+	u64 startTime;
+	u64 endTime;
 	unsigned long time = jiffies;
 	char *buffer = vmalloc(1048576);
 	unsigned int counter = 0;
-	unsigned int elapsed;
+	u64 elapsed;
 
 	if(!buffer)
 	{
@@ -848,7 +863,7 @@ void td_measure_device_performance(struct td_internal_device *device, loff_t siz
 		return;
 	}
 
-	getnstimeofday(&startTime);
+	startTime = ktime_get_ns();
 
 	while(jiffies-time < HZ*5)
 	{
@@ -857,10 +872,10 @@ void td_measure_device_performance(struct td_internal_device *device, loff_t siz
 		if(counter*1048576 > size)break;
 	}
 
-	getnstimeofday(&endTime);
-	update_performance(READ, &startTime, &endTime, counter, &device->performance);
+	endTime = ktime_get_ns();
+	update_performance(READ, startTime, endTime, counter, &device->performance);
 
-	elapsed = (unsigned)(endTime.tv_sec-startTime.tv_sec);
+	elapsed = (endTime - startTime) / 1000000000;
 	if(elapsed == 0)elapsed = 1;
 	printk(KERN_DEBUG "tDisk: read %u MiB --> %u MiB/s\n", counter, counter/elapsed);
 
@@ -1036,7 +1051,7 @@ static int td_read_header(struct tdisk *td, struct td_internal_device *device, s
 		if(first_device)
 			(*index_operation_to_do) = READ;
 		else
-			(*index_operation_to_do) = COMPARE;
+			(*index_operation_to_do) = TD_COMPARE;
 
 #ifdef MEASURE_PERFORMANCE
 		device->performance = header->performance;
@@ -1533,22 +1548,21 @@ static void td_do_disk_operation_async(struct tdisk *td, struct request *rq)
  **/
 static void td_reread_partitions(struct tdisk *td, struct block_device *bdev)
 {
-#if LINUX_VERSION_CODE > KERNEL_VERSION(4,1,14)
-	/**
-	  * bd_mutex has been held already in release path, so don't
-	  * acquire it if this function is called in such case.
-	  *
-	  * If the reread partition isn't from release path, lo_refcnt
-	  * must be at least one and it can only become zero when the
-	  * current holder is released.
-	 **/
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
+        ioctl_by_bdev(bdev, BLKRRPART, 0);
+#elif LINUX_VERSION_CODE <= KERNEL_VERSION(5,4,290)
 	if(!atomic_read(&td->refcount))
 		__blkdev_reread_part(bdev);
 	else
 		blkdev_reread_part(bdev);
-
+#elif LINUX_VERSION_CODE <= KERNEL_VERSION(5,13,19)
+        mutex_lock(&td->open_mutex);
+        bdev_disk_changed(bdev, false);
+        mutex_unlock(&td->open_mutex);
 #else
-	ioctl_by_bdev(bdev, BLKRRPART, 0);
+        mutex_lock(&td->open_mutex);
+        bdev_disk_changed(td->kernel_disk, false);
+        mutex_unlock(&td->open_mutex);
 #endif
 }
 
@@ -1671,8 +1685,14 @@ static int td_add_check_file(struct tdisk *td, fmode_t mode, struct block_device
 	struct inode *inode;
 	struct address_space *mapping;
 
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,10,234)
+	struct block_device *bdev_file = file->f_mapping->host->i_bdev;
+#else
+	struct block_device *bdev_file = I_BDEV(file->f_mapping->host);
+#endif
+
 	//Don't add current tDisk as backend file
-	if(file_is_tdisk(file, TD_MAJOR) && file->f_mapping->host->i_bdev == bdev)
+	if(file_is_tdisk(file, TD_MAJOR) && bdev_file == bdev)
 	{
 		printk(KERN_WARNING "tDisk: Can't add myself as a backend file\n");
 		return -EINVAL;
@@ -1777,7 +1797,7 @@ static sector_t find_move_help_sector(struct tdisk *td, tdisk_index disk, sector
 /**
   * Adds the given internal device to the tDisk.
   * This function reads the disk header, performs the correct
-  * index operation (WRITE, READ, COMPARE), adds it to the tDisk
+  * index operation (WRITE, READ, TD_COMPARE), adds it to the tDisk
   * and informs user space about any changes (size, partitions...)
  **/
 static int td_add_disk(struct tdisk *td, fmode_t mode, struct block_device *bdev, struct internal_device_add_parameters __user *arg)
@@ -2024,7 +2044,7 @@ static int td_add_disk(struct tdisk *td, fmode_t mode, struct block_device *bdev
 		}
 
 		break;
-	case COMPARE:
+	case TD_COMPARE:
 		//Reading all indices into temporary memory
 		physical_sector = vmalloc((size_t)(sizeof(struct sector_index) * td->max_sectors));
 		td_read_all_indices(td, &new_device, (u8*)physical_sector);
@@ -2032,7 +2052,7 @@ static int td_add_disk(struct tdisk *td, fmode_t mode, struct block_device *bdev
 		//Now comparing all sector indices
 		for(sector = 0; sector < td->max_sectors; ++sector)
 		{
-			int internal_ret = td_perform_index_operation(td, COMPARE, sector, &physical_sector[sector], false, false);
+			int internal_ret = td_perform_index_operation(td, TD_COMPARE, sector, &physical_sector[sector], false, false);
 			if(internal_ret == -1)
 			{
 				//We have the rule that if the index doesn't match, each disk
@@ -2156,9 +2176,12 @@ static int td_add_disk(struct tdisk *td, fmode_t mode, struct block_device *bdev
 	printk(KERN_DEBUG "tDisk: new physical disk %u: size: %llu bytes. Logical size(%llu)\n", header.disk_index, device_size, td->size_blocks*td->blocksize);
 
 	//let user-space know about this change
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,9,16)
 	set_capacity(td->kernel_disk, (td->size_blocks*td->blocksize) >> 9);
 	bd_set_size(bdev, (loff_t)td->size_blocks*td->blocksize);
-	//kobject_uevent(&disk_to_dev(bdev->bd_disk)->kobj, KOBJ_CHANGE);	//GPL only
+#else
+	set_capacity_and_notify(td->kernel_disk, (td->size_blocks*td->blocksize) >> 9);
+#endif
 
 	//Read partitions if the device is ready --> all internal devices present
 	if(td_is_ready(td))
@@ -2170,8 +2193,11 @@ static int td_add_disk(struct tdisk *td, fmode_t mode, struct block_device *bdev
 		printk(KERN_DEBUG "tDisk: Device not yet ready. Not reading partition table\n");
 	}
 
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,14,21)
 	//Grab the block_device to prevent its destruction
 	if(first_device)bdgrab(bdev);
+#endif
+
 	td->modifying = false;
 	return 0;
 
@@ -2338,9 +2364,12 @@ static int td_remove_disk(struct tdisk *td, tdisk_index disk)
 	td->size_blocks = new_disk_size;
 
 	//let user-space know about this change
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,9,16)
 	set_capacity(td->kernel_disk, (td->size_blocks*td->blocksize) >> 9);
 	bd_set_size(td->block_device, (loff_t)td->size_blocks*td->blocksize);
-	//kobject_uevent(&disk_to_dev(td->block_device->bd_disk)->kobj, KOBJ_CHANGE);	//GPL only
+#else
+	set_capacity_and_notify(td->kernel_disk, (td->size_blocks*td->blocksize) >> 9);
+#endif
 
  out:
  	//Index needs to be resorted
@@ -2654,27 +2683,11 @@ static void td_stop_worker_thread(struct tdisk *td)
 	printk(KERN_DEBUG "tDisk: Worker thread stopped\n");
 }
 
-/**
-  * This function is called for every request before it is
-  * given to the workr thread. This makes it possible to initialize it
-  * and add information
- **/
-static int td_init_request(void *data, struct request *rq, unsigned int hctx_idx, unsigned int request_idx, unsigned int numa_node)
-{
-	struct td_command *cmd = blk_mq_rq_to_pdu(rq);
-
-	cmd->rq = rq;
-
-	init_thread_work_timeout(&cmd->td_work);
-
-	return 0;
-}
-
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(3,19,0)
 
 /**
   * This function is called by the kernel for each request
-  * it reqeives. This function hands it over to the worker
+  * it receives. This function hands it over to the worker
   * thread.
  **/
 static int td_queue_rq(struct blk_mq_hw_ctx *hctx, struct request *rq)
@@ -2689,7 +2702,20 @@ static int td_queue_rq(struct blk_mq_hw_ctx *hctx, struct request *rq)
 	return BLK_MQ_RQ_QUEUE_OK;
 }
 
-#else
+#elif LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
+
+/**
+  * This function is called for every request before it is
+  * given to the workr thread. This makes it possible to initialize it
+  * and add information
+ **/
+static int td_init_request(void *data, struct request *rq, unsigned int hctx_idx, unsigned int request_idx, unsigned int numa_node)
+{
+	struct td_command *cmd = blk_mq_rq_to_pdu(rq);
+	cmd->rq = rq;
+	init_thread_work_timeout(&cmd->td_work);
+	return 0;
+}
 
 /**
   * This function is called by the kernel for each request
@@ -2714,6 +2740,46 @@ static int td_queue_rq(struct blk_mq_hw_ctx *hctx, const struct blk_mq_queue_dat
 static struct blk_mq_ops tdisk_mq_ops = {
 	.queue_rq       = td_queue_rq,
 	.map_queue      = blk_mq_map_queue,
+	.init_request	= td_init_request,
+};
+
+#else
+
+/**
+  * This function is called for every request before it is
+  * given to the workr thread. This makes it possible to initialize it
+  * and add information
+ **/
+static int td_init_request(struct blk_mq_tag_set *data, struct request *rq, unsigned int hctx_idx, unsigned int request_idx)
+{
+	struct td_command *cmd = blk_mq_rq_to_pdu(rq);
+	cmd->rq = rq;
+	init_thread_work_timeout(&cmd->td_work);
+	return 0;
+}
+
+/**
+  * This function is called by the kernel for each request
+  * it reqeives. This function hands it over to the worker
+  * thread.
+ **/
+static blk_status_t td_queue_rq(struct blk_mq_hw_ctx *hctx, const struct blk_mq_queue_data *bd)
+{
+	struct td_command *cmd = blk_mq_rq_to_pdu(bd->rq);
+	struct tdisk *td = cmd->rq->q->queuedata;
+
+	blk_mq_start_request(bd->rq);
+
+	enqueue_work(&td->worker_timeout, &cmd->td_work);
+
+	return BLK_STS_OK;
+}
+
+/**
+  * This struct defines the functions to dispatch requests
+ **/
+static struct blk_mq_ops tdisk_mq_ops = {
+	.queue_rq       = td_queue_rq,
 	.init_request	= td_init_request,
 };
 
@@ -2764,8 +2830,11 @@ static enum worker_status td_queue_work(void *private_data, struct kthread_work 
 	#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
 		if(ret)cmd->rq->errors = -EIO;
 		blk_mq_complete_request(cmd->rq);
-	#else
+	#elif LINUX_VERSION_CODE <= KERNEL_VERSION(4,11,12)
 		blk_mq_complete_request(cmd->rq, ret ? -EIO : 0);
+	#else
+		//TODO? cmd->ret = -EIO;
+		blk_mq_complete_request(cmd->rq);
 	#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
 #endif //ASYNC_OPERATIONS
 
@@ -2897,29 +2966,43 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 	td->tag_set.queue_depth = 128;
 	td->tag_set.numa_node = NUMA_NO_NODE;
 	td->tag_set.cmd_size = sizeof(struct td_command);
+	
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,0,21)
 	td->tag_set.flags = BLK_MQ_F_SHOULD_MERGE | BLK_MQ_F_SG_MERGE;
+#else
+	td->tag_set.flags = BLK_MQ_F_SHOULD_MERGE;
+#endif
+
 	td->tag_set.driver_data = td;
 
 	err = blk_mq_alloc_tag_set(&td->tag_set);
 	if(err)goto out_free_idr;
 
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,13,19)
 	td->queue = blk_mq_init_queue(&td->tag_set);
 	if(IS_ERR_OR_NULL(td->queue))
 	{
 		err = (int)PTR_ERR(td->queue);
 		goto out_cleanup_tags;
 	}
-	td->queue->queuedata = td;
-
 	queue_flag_set_unlocked(QUEUE_FLAG_NOMERGES, td->queue);
 
 	disk = td->kernel_disk = alloc_disk(1);
 	if(!disk)goto out_free_queue;
+#else
+	disk = td->kernel_disk = blk_mq_alloc_disk(&td->tag_set, td);
+	if(!disk)goto out_cleanup_tags;
+	
+	td->queue = disk->queue;
+	blk_queue_flag_set(QUEUE_FLAG_NOMERGES, td->queue);
+#endif
 
+	td->queue->queuedata = td;
+	
 	td->blocksize = params->blocksize;
 	td->index_offset_byte = header_size_byte;
 	err = td_set_max_sectors(td, 0);
-	if(err < 0)goto out_free_queue;
+	if(err < 0)goto out_free_disk;
 
 	//Start the worker thread which handles all the disk
 	//operations such as reading, writing and all the sector
@@ -2928,13 +3011,21 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 	if(err)
 	{
 		printk(KERN_WARNING "tDisk: Error setting up worker thread\n");
-		goto out_free_queue;
+		goto out_free_disk;
 	}
 
 	init_debug_struct(&td->debug);
 
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,16,20)
 	disk->flags |= GENHD_FL_EXT_DEVT;
+#endif
+
 	mutex_init(&td->ctl_mutex);
+
+#if LINUX_VERSION_CODE > KERNEL_VERSION(5,4,290)
+	mutex_init(&td->open_mutex);
+#endif //LINUX_VERSION_CODE > KERNEL_VERSION(5,4,290)
+
 	atomic_set(&td->refcount, 0);
 	td->number		= params->minornumber;
 	spin_lock_init(&td->tdisk_lock);
@@ -2953,8 +3044,14 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 
 	return td->number;
 
+out_free_disk:
+        del_gendisk(td->kernel_disk);
+
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,13,19)
 out_free_queue:
 	blk_cleanup_queue(td->queue);
+#endif
+
 out_cleanup_tags:
 	blk_mq_free_tag_set(&td->tag_set);
 out_free_idr:
@@ -2978,7 +3075,10 @@ int tdisk_remove(struct tdisk *td)
 
 	if(td->block_device)
 	{
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,14,21)
 		bdput(td->block_device);
+#endif
+
 		invalidate_bdev(td->block_device);
 	}
 
@@ -3015,7 +3115,7 @@ int tdisk_remove(struct tdisk *td)
 
 	idr_remove(&td_index_idr, td->number);
 
-#if LINUX_VERSION_CODE > KERNEL_VERSION(3,19,0)
+#if LINUX_VERSION_CODE > KERNEL_VERSION(3,19,0) && LINUX_VERSION_CODE <= KERNEL_VERSION(5,13,19)
 	blk_cleanup_queue(td->queue);
 	printk(KERN_DEBUG "tDisk: queue cleared\n");
 #endif

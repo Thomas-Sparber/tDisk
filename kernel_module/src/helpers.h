@@ -88,6 +88,10 @@
 		} \
 	} while(0)
 
+//#ifndef __div64_32_DEFINED
+uint32_t __div64_32(uint64_t *n, uint32_t base);
+//#endif
+
 /**
   * This function simply returns the division result
   * of the numbers and omits the mod

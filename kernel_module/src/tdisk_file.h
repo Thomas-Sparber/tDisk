@@ -79,7 +79,13 @@ inline static int file_write_bio_vec(struct file *file, struct bio_vec *bvec, lo
 	iov_iter_bvec(&i, ITER_BVEC, bvec, 1, bvec->bv_len);
 
 	file_start_write(file);
+	
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
 	ret = vfs_iter_write(file, &i, pos);
+#else
+        ret = vfs_iter_write(file, &i, pos, 0);
+#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
+
 	file_end_write(file);
 
 	return ret;
@@ -148,7 +154,12 @@ inline static int file_read_bio_vec(struct file *file, struct bio_vec *bvec, lof
 	struct iov_iter i;
 
 	iov_iter_bvec(&i, ITER_BVEC, bvec, 1, bvec->bv_len);
+	
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
 	ret = vfs_iter_read(file, &i, pos);
+#else
+        ret = vfs_iter_read(file, &i, pos, 0);
+#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
 
 	return ret;
 }

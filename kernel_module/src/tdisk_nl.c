@@ -93,17 +93,6 @@ struct pending_request
 LIST_HEAD(pending_requests);
 
 /**
-  * The generic netlink family which is used for communication
- **/
-static struct genl_family genl_tdisk_family = {
-	.id = GENL_ID_GENERATE,
-	.name = NLTD_NAME,
-	.hdrsize = NLTD_HEADER_SIZE,
-	.version = NLTD_VERSION,
-	.maxattr = NLTD_MAX,
-};
-
-/**
   * This struct is used for synchronized plugin operations.
   * As all calls are done asynchronously, this struct is
   * needed to wait for the specific event.
@@ -117,18 +106,6 @@ struct sync_request
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4,8,0)
 #define nla_put_u64(skb,type,value) nla_put_u64_64bit(skb,type,value,0)
 #endif //LINUX_VERSION_CODE <= KERNEL_VERSION(3,19,0)
-
-/**
-  * This internal callback is used for synchonous plugin
-  * operations. This callback simply wakes up the waiting
-  * process and sets the result code.
- **/
-void sync_request_callback(void *data, long ret)
-{
-	struct sync_request *sync = data;
-	sync->ret = ret;
-	complete(&sync->done);
-}
 
 /**
   * This function is called for each NLTD_CMD_REGISTER
@@ -217,25 +194,27 @@ static int genl_unregister(struct sk_buff *skb, struct genl_info *info)
 }
 
 /**
-  * This function should be called to create a
-  * new message. It creates a message while
-  * protecting against race conditions.
-  * Here also the sequence number is set.
+  * Gets the name of the plugin with the given port.
+  * The string pointed to by the return value
+  * should not be freed.
  **/
-static struct pending_request* create_request(void)
+static const char* get_plugin_name(u32 port)
 {
-	struct pending_request *req = kzalloc(sizeof(struct pending_request), GFP_KERNEL);
-	if(!req)return NULL;
+	char *name = NULL;
+	struct tdisk_plugin *plugin;
 
-	spin_lock_irq(&request_lock);
-	//if(list_empty(&pending_requests) == 0)request_counter = 0;	//Reset counter to prevent overflow -- not needed? Overflow doesnt cause errors...
-	req->started = get_jiffies_64();
-	req->timeout_counter = 0;
-	req->seq_nr = request_counter++;
-	list_add_tail(&req->list, &pending_requests);	//Add to global requests list
-	spin_unlock_irq(&request_lock);
+	spin_lock_irq(&plugin_lock);
+	list_for_each_entry(plugin, &registered_plugins, list)
+	{
+		if(port == plugin->port)
+		{
+			name = plugin->name;
+			break;
+		}
+	}
+	spin_unlock_irq(&plugin_lock);
 
-	return req;
+	return name;
 }
 
 /**
@@ -264,58 +243,6 @@ static struct pending_request* pop_request(u32 request_number)
 	spin_unlock_irq(&request_lock);
 
 	return req;
-}
-
-/**
-  * Gets the port of the plugin with the given name.
- **/
-static u32 get_plugin_port(const char *name)
-{
-	u32 port = 0;
-	struct tdisk_plugin *plugin;
-	size_t name_length = strlen(name);
-
-	spin_lock_irq(&plugin_lock);
-	list_for_each_entry(plugin, &registered_plugins, list)
-	{
-		if(name_length == strlen(plugin->name) && strncmp(name, plugin->name, name_length) == 0)
-		{
-			port = plugin->port;
-			break;
-		}
-	}
-	spin_unlock_irq(&plugin_lock);
-
-	return port;
-}
-
-int nltd_is_registered(const char *plugin)
-{
-	return (get_plugin_port(plugin) != 0);
-}
-
-/**
-  * Gets the name of the plugin with the given port.
-  * The string pointed to by the return value
-  * should not be freed.
- **/
-static const char* get_plugin_name(u32 port)
-{
-	char *name = NULL;
-	struct tdisk_plugin *plugin;
-
-	spin_lock_irq(&plugin_lock);
-	list_for_each_entry(plugin, &registered_plugins, list)
-	{
-		if(port == plugin->port)
-		{
-			name = plugin->name;
-			break;
-		}
-	}
-	spin_unlock_irq(&plugin_lock);
-
-	return name;
 }
 
 /**
@@ -395,6 +322,104 @@ static int genl_finished(struct sk_buff *skb, struct genl_info *info)
 
 	kfree(req);
 	return 0;
+}
+
+/**
+  * Defines all message types which are handled in
+  * the kernel module.
+ **/
+static struct genl_ops genl_tdisk_ops[] = {
+	{
+		.cmd = NLTD_CMD_REGISTER,
+		.doit = genl_register,
+	}, {
+		.cmd = NLTD_CMD_UNREGISTER,
+		.doit = genl_unregister,
+	}, {
+		.cmd = NLTD_CMD_FINISHED,
+		.doit = genl_finished,
+	}
+};
+
+/**
+  * The generic netlink family which is used for communication
+ **/
+static struct genl_family genl_tdisk_family = {
+
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,9,337)
+	.id = GENL_ID_GENERATE,
+#else
+	.module = THIS_MODULE,
+	.ops = genl_tdisk_ops,
+	.n_ops = ARRAY_SIZE(genl_tdisk_ops),
+#endif
+
+	.name = NLTD_NAME,
+	.hdrsize = NLTD_HEADER_SIZE,
+	.version = NLTD_VERSION,
+	.maxattr = NLTD_MAX,
+};
+
+/**
+  * This internal callback is used for synchonous plugin
+  * operations. This callback simply wakes up the waiting
+  * process and sets the result code.
+ **/
+void sync_request_callback(void *data, long ret)
+{
+	struct sync_request *sync = data;
+	sync->ret = ret;
+	complete(&sync->done);
+}
+
+/**
+  * This function should be called to create a
+  * new message. It creates a message while
+  * protecting against race conditions.
+  * Here also the sequence number is set.
+ **/
+static struct pending_request* create_request(void)
+{
+	struct pending_request *req = kzalloc(sizeof(struct pending_request), GFP_KERNEL);
+	if(!req)return NULL;
+
+	spin_lock_irq(&request_lock);
+	//if(list_empty(&pending_requests) == 0)request_counter = 0;	//Reset counter to prevent overflow -- not needed? Overflow doesnt cause errors...
+	req->started = get_jiffies_64();
+	req->timeout_counter = 0;
+	req->seq_nr = request_counter++;
+	list_add_tail(&req->list, &pending_requests);	//Add to global requests list
+	spin_unlock_irq(&request_lock);
+
+	return req;
+}
+
+/**
+  * Gets the port of the plugin with the given name.
+ **/
+static u32 get_plugin_port(const char *name)
+{
+	u32 port = 0;
+	struct tdisk_plugin *plugin;
+	size_t name_length = strlen(name);
+
+	spin_lock_irq(&plugin_lock);
+	list_for_each_entry(plugin, &registered_plugins, list)
+	{
+		if(name_length == strlen(plugin->name) && strncmp(name, plugin->name, name_length) == 0)
+		{
+			port = plugin->port;
+			break;
+		}
+	}
+	spin_unlock_irq(&plugin_lock);
+
+	return port;
+}
+
+int nltd_is_registered(const char *plugin)
+{
+	return (get_plugin_port(plugin) != 0);
 }
 
 /**
@@ -671,30 +696,18 @@ int clear_timed_out_requests(void *data)
 	return 0;
 }
 
-/**
-  * Defines all message types which are handled in
-  * the kernel module.
- **/
-static struct genl_ops genl_tdisk_ops[] = {
-	{
-		.cmd = NLTD_CMD_REGISTER,
-		.doit = genl_register,
-	}, {
-		.cmd = NLTD_CMD_UNREGISTER,
-		.doit = genl_unregister,
-	}, {
-		.cmd = NLTD_CMD_FINISHED,
-		.doit = genl_finished,
-	}
-};
-
 int nltd_register()
 {
 	int ret;
 
 	spin_lock_init(&request_lock);
 
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,9,337)
 	ret = genl_register_family_with_ops(&genl_tdisk_family, genl_tdisk_ops);
+#else
+	ret = genl_register_family(&genl_tdisk_family);
+#endif
+
 	if(ret)return ret;
 
 	timeout_thread = kthread_run(clear_timed_out_requests, NULL, "nltd_timeout");

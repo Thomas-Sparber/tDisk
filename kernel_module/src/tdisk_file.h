@@ -22,6 +22,21 @@
 #include <linux/version.h>
 
 /**
+  * Since kernel 6.0 the direction of an iov_iter is described
+  * from the point of view of the data buffer: ITER_SOURCE means
+  * the buffer is read from (-> writing to a file), ITER_DEST means
+  * the buffer is written to (-> reading from a file). The iterator
+  * type (ITER_BVEC) is no longer passed by the caller.
+ **/
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,0,0)
+#define TD_ITER_SOURCE ITER_SOURCE
+#define TD_ITER_DEST ITER_DEST
+#else
+#define TD_ITER_SOURCE (ITER_BVEC | WRITE)
+#define TD_ITER_DEST (ITER_BVEC | READ)
+#endif
+
+/**
   * Returns whether the given file is a tDisk
  **/
 static inline int file_is_tdisk(struct file *file, int MAJOR_NUMBER)
@@ -76,7 +91,7 @@ inline static int file_write_bio_vec(struct file *file, struct bio_vec *bvec, lo
 	int ret;
 	struct iov_iter i;
 
-	iov_iter_bvec(&i, ITER_BVEC, bvec, 1, bvec->bv_len);
+	iov_iter_bvec(&i, TD_ITER_SOURCE, bvec, 1, bvec->bv_len);
 
 	file_start_write(file);
 	
@@ -153,7 +168,7 @@ inline static int file_read_bio_vec(struct file *file, struct bio_vec *bvec, lof
 	int ret;
 	struct iov_iter i;
 
-	iov_iter_bvec(&i, ITER_BVEC, bvec, 1, bvec->bv_len);
+	iov_iter_bvec(&i, TD_ITER_DEST, bvec, 1, bvec->bv_len);
 	
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
 	ret = vfs_iter_read(file, &i, pos);
@@ -278,7 +293,7 @@ inline static int file_write_bio_vec_async(struct file *file, struct bio_vec *bv
 		return;
 	}
 
-	iov_iter_bvec(&iter, ITER_BVEC/* | WRITE*/, bvec, 1, bvec->bv_len);
+	iov_iter_bvec(&iter, TD_ITER_SOURCE, bvec, 1, bvec->bv_len);
 
 	data->iocb.ki_pos = pos;
 	data->iocb.ki_filp = file;
@@ -363,7 +378,7 @@ inline static int file_read_bio_vec_async(struct file *file, struct bio_vec *bve
 		return;
 	}
 
-	iov_iter_bvec(&iter, ITER_BVEC/* | READ*/, bvec, 1, bvec->bv_len);
+	iov_iter_bvec(&iter, TD_ITER_DEST, bvec, 1, bvec->bv_len);
 
 	data->iocb.ki_pos = pos;
 	data->iocb.ki_filp = file;

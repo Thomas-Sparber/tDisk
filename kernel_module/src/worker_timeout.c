@@ -136,8 +136,8 @@ struct task_struct* start_worker_timeout(struct worker_timeout_data *data, const
 	buf[sizeof(buf) - 1] = '\0';	//To really make sure...
 	va_end(args);
 
-	data->thread = kthread_create(&kthread_worker_fn_timeout, data, buf);
-	wake_up_process(data->thread);
+	data->thread = kthread_create(&kthread_worker_fn_timeout, data, "%s", buf);
+	if(!IS_ERR(data->thread))wake_up_process(data->thread);
 
 	return data->thread;
 }

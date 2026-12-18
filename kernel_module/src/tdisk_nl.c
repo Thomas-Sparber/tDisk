@@ -128,7 +128,7 @@ static int genl_register(struct sk_buff *skb, struct genl_info *info)
 	spin_lock_irq(&plugin_lock);
 	list_for_each_entry(plugin, &registered_plugins, list)
 	{
-		if(name_length == strlen(name) && strncmp(name, plugin->name, name_length) == 0)
+		if(strcmp(name, plugin->name) == 0)
 		{
 			//Same plugin registered again. Updating port
 			plugin->port = info->snd_portid;
@@ -140,8 +140,13 @@ static int genl_register(struct sk_buff *skb, struct genl_info *info)
 	if(!found)
 	{
 		//Add plugin in global list
-		plugin = kmalloc(sizeof(struct tdisk_plugin), GFP_KERNEL);
-		memcpy(plugin->name, name, NLTD_MAX_NAME);
+		plugin = kmalloc(sizeof(struct tdisk_plugin), GFP_ATOMIC);
+		if(!plugin)
+		{
+			spin_unlock_irq(&plugin_lock);
+			return -ENOMEM;
+		}
+		strscpy(plugin->name, name, NLTD_MAX_NAME);
 		plugin->port = info->snd_portid;
 
 		list_add(&plugin->list, &registered_plugins);
@@ -172,7 +177,7 @@ static int genl_unregister(struct sk_buff *skb, struct genl_info *info)
 	spin_lock_irq(&plugin_lock);
 	list_for_each_entry_safe(plugin, n, &registered_plugins, list)
 	{
-		if(name_length == strlen(name) && strncmp(name, plugin->name, name_length) == 0)
+		if(strcmp(name, plugin->name) == 0)
 		{
 			//Delete plugin from global list
 			list_del(&plugin->list);
@@ -325,6 +330,22 @@ static int genl_finished(struct sk_buff *skb, struct genl_info *info)
 }
 
 /**
+  * Since kernel 5.2 generic netlink validates incoming messages
+  * strictly, which requires a policy for all attributes. Without it
+  * every message is rejected with EINVAL.
+ **/
+#if LINUX_VERSION_CODE > KERNEL_VERSION(4,9,337)
+static const struct nla_policy genl_tdisk_policy[NLTD_MAX + 1] = {
+	[NLTD_PLUGIN_NAME]	= { .type = NLA_NUL_STRING, .len = NLTD_MAX_NAME - 1 },
+	[NLTD_REQ_NUMBER]	= { .type = NLA_U32 },
+	[NLTD_REQ_OFFSET]	= { .type = NLA_U64 },
+	[NLTD_REQ_LENGTH]	= { .type = NLA_U32 },
+	[NLTD_REQ_RET]		= { .type = NLA_S32 },
+	[NLTD_REQ_BUFFER]	= { .type = NLA_BINARY },
+};
+#endif
+
+/**
   * Defines all message types which are handled in
   * the kernel module.
  **/
@@ -358,6 +379,9 @@ static struct genl_family genl_tdisk_family = {
 	.hdrsize = NLTD_HEADER_SIZE,
 	.version = NLTD_VERSION,
 	.maxattr = NLTD_MAX,
+#if LINUX_VERSION_CODE > KERNEL_VERSION(4,9,337)
+	.policy = genl_tdisk_policy,
+#endif
 };
 
 /**
@@ -517,8 +541,11 @@ int nltd_send_async(const char *plugin, loff_t offset, char *buffer, unsigned in
 
 	//Send message
 	genlmsg_end(msg, hdr);
+
+	//genlmsg_unicast always consumes the message, also in case
+	//of an error. So it must not be freed again here.
 	err = genlmsg_unicast(&init_net, msg, port);
-	if(err)goto nlmsg_failure;
+	if(err)goto error;
 	return 0;
 
  nlmsg_failure:
@@ -701,6 +728,7 @@ int nltd_register()
 	int ret;
 
 	spin_lock_init(&request_lock);
+	spin_lock_init(&plugin_lock);
 
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(4,9,337)
 	ret = genl_register_family_with_ops(&genl_tdisk_family, genl_tdisk_ops);

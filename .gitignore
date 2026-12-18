@@ -60,3 +60,6 @@ documentation/backend/doxygen_sqlite3.db
 documentation/kernel_module/doxygen_sqlite3.db
 web_interface/database.db
 client-gui/requests.db
+
+# Test binaries
+tests/unit/test_sector

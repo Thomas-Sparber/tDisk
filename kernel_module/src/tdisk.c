@@ -11,6 +11,7 @@
 #include "tdisk_control.h"
 #include "tdisk_device_operations.h"
 #include "tdisk_performance.h"
+#include "tdisk_sector.h"
 
 #define TD_COMPARE 1410
 
@@ -21,36 +22,6 @@
   * Actual internal device calculated using memory offset
  **/
 #define DEVICE_INDEX(desired, all_devices) ((tdisk_index)((desired)-(all_devices)+1))
-
-/**
-  * Checks whether the sector is used given the access count
- **/
-#define SECTOR_USED(sector) ((sector) & 1)
-
-/**
-  * Increments the access count
- **/
-#define INC_ACCESS_COUNT(sector) (sector) = (typeof(sector))(((((sector)>>1)+1)<<1) | 1)
-
-/**
-  * Gets the access count of the sector
- **/
-#define ACCESS_COUNT(sector) ((sector)>>1)
-
-/**
-  * Resets the access count of the sector
- **/
-#define RESET_ACCESS_COUNT(sector) sector = (sector) & 1
-
-/**
-  * Sets the given sector to be unused
- **/
-#define SET_UNUSED_SECTOR(sector) sector = (sector) & ~1
-
-/**
-  * Sets the access count of the given sector
- **/
-#define SET_ACCESS_COUNT(sector, count) sector = (typeof(sector))(((sector) & 1) | ((count)<<1))
 
 #ifndef MIN_NICE
 #define MIN_NICE 20
@@ -79,12 +50,16 @@ MODULE_ALIAS_BLOCKDEV_MAJOR(TD_MAJOR);
 
 DEFINE_IDR(td_index_idr);
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,8,0)
-#define REQ_FLUSH REQ_OP_FLUSH
-#define REQ_READ REQ_OP_READ
-#define REQ_WRITE REQ_OP_WRITE
-#define REQ_DISCARD REQ_OP_DISCARD
-#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,8,0)
+/**
+  * Helpers to classify block layer requests. Since kernel 4.8 the
+  * operation is an enum value in the request and not a flag, so it
+  * must be compared using req_op() instead of masking cmd_flags.
+  * Flushes triggered by the driver itself (td_flush) use REQ_OP_DRV_OUT
+  * because that is a passthrough request which always reaches queue_rq.
+ **/
+#define rq_is_flush(rq)		(req_op(rq) == REQ_OP_FLUSH || req_op(rq) == REQ_OP_DRV_OUT)
+#define rq_is_discard(rq)	(req_op(rq) == REQ_OP_DISCARD)
+#define rq_is_write(rq)		(req_op(rq) == REQ_OP_WRITE)
 
 /*
  * Flushes the entire td device
@@ -94,40 +69,15 @@ static int td_flush(struct tdisk *td)
 	int err = 0;
 	struct request *rq;
 
-#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,15,178)
-	rq = blk_get_request(td->queue, 0, GFP_KERNEL);
-#else
-        rq = blk_mq_alloc_request(td->queue, 0, GFP_KERNEL);
-#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(5,15,178)
-
+	rq = blk_mq_alloc_request(td->queue, REQ_OP_DRV_OUT, 0);
 	if(IS_ERR(rq))
 	{
-		err = -ENOMEM;
+		err = (int)PTR_ERR(rq);
 		goto out;
 	}
 
-#if LINUX_VERSION_CODE <= KERNEL_VERSION(3,19,0)
-	rq->cmd_type = REQ_TYPE_SPECIAL;
-#elif LINUX_VERSION_CODE <= KERNEL_VERSION(4,10,17)
-	rq->cmd_type = REQ_TYPE_DRV_PRIV;
-#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(3,19,0)
-
-	rq->cmd_flags = REQ_FLUSH;
-	rq->bio = rq->biotail = NULL;
-
-#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,11,22)
-	blk_execute_rq(td->queue, td->kernel_disk, rq, false);
-#elif LINUX_VERSION_CODE <= KERNEL_VERSION(5,16,20)
-        blk_execute_rq(td->kernel_disk, rq, false);
-#else
-        blk_execute_rq(rq, false);
-#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(5,11,22)
-
-#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,15,178)
- 	blk_put_request(rq);
-#else
-        blk_mq_free_request(rq);
-#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(5,15,178)
+	blk_execute_rq(rq, false);
+	blk_mq_free_request(rq);
 
  out:
 	return err;
@@ -1223,7 +1173,7 @@ static int td_do_disk_operation(struct tdisk *td, struct request *rq)
 	pos_byte = (loff_t)blk_rq_pos(rq) << 9;
 
 	//Handle flush operations
-	if((rq->cmd_flags & REQ_WRITE) && (rq->cmd_flags & REQ_FLUSH))
+	if(rq_is_flush(rq))
 		return td_flush_devices(td);
 
 	//Normal file operations
@@ -1297,14 +1247,14 @@ static int td_do_disk_operation(struct tdisk *td, struct request *rq)
 			break;
 		}
 
-		if((rq->cmd_flags & REQ_WRITE) && (rq->cmd_flags & REQ_DISCARD))
+		if(rq_is_discard(rq))
 		{
 			//Handle discard operations
 			len = (ssize_t)bvec.bv_len;
 			ret = device_alloc(device, actual_pos_byte, bvec.bv_len);
 			if(ret)break;
 		}
-		else if(rq->cmd_flags & REQ_WRITE)
+		else if(rq_is_write(rq))
 		{
 			//Do write operation
 			len = write_bio_vec(device, &bvec, &actual_pos_byte);
@@ -1376,7 +1326,7 @@ static void async_request_callback(void *private_data, long ret)
 	if(ret > 0)
 	{
 		//Handle partial reads
-		if(!(rq->cmd_flags & REQ_WRITE))
+		if(!rq_is_write(rq))
 		{
 			if(unlikely((size_t)ret < blk_rq_bytes(rq)))
 			{
@@ -1400,7 +1350,7 @@ static void async_request_callback(void *private_data, long ret)
 	rq->errors = ret;
 	blk_mq_complete_request(rq);
 #else
-	blk_mq_complete_request(rq, ret);
+	blk_mq_end_request(rq, ret ? BLK_STS_IOERR : BLK_STS_OK);
 #endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
 }
 
@@ -1424,7 +1374,7 @@ static void td_do_disk_operation_async(struct tdisk *td, struct request *rq)
 	pos_byte = (loff_t)blk_rq_pos(rq) << 9;
 
 	//Handle flush operations
-	if((rq->cmd_flags & REQ_WRITE) && (rq->cmd_flags & REQ_FLUSH))
+	if(rq_is_flush(rq))
 	{
 		ret = td_flush_devices(td);
 		async_request_callback(rq, 0);
@@ -1512,7 +1462,7 @@ static void td_do_disk_operation_async(struct tdisk *td, struct request *rq)
 			break;
 		}
 
-		if((rq->cmd_flags & REQ_WRITE) && (rq->cmd_flags & REQ_DISCARD))
+		if(rq_is_discard(rq))
 		{
 			//Handle discard operations
 			atomic_inc(&multi_data->remaining);
@@ -1520,7 +1470,7 @@ static void td_do_disk_operation_async(struct tdisk *td, struct request *rq)
 			file_multi_aio_complete(multi_data, ret);
 			if(ret)break;
 		}
-		else if(rq->cmd_flags & REQ_WRITE)
+		else if(rq_is_write(rq))
 		{
 			//Do write operation
 			printk(KERN_DEBUG "tDisk: Async write operation\n");
@@ -1560,9 +1510,9 @@ static void td_reread_partitions(struct tdisk *td, struct block_device *bdev)
         bdev_disk_changed(bdev, false);
         mutex_unlock(&td->open_mutex);
 #else
-        mutex_lock(&td->open_mutex);
-        bdev_disk_changed(td->kernel_disk, false);
-        mutex_unlock(&td->open_mutex);
+	mutex_lock(&td->kernel_disk->open_mutex);
+	bdev_disk_changed(td->kernel_disk, false);
+	mutex_unlock(&td->kernel_disk->open_mutex);
 #endif
 }
 
@@ -1585,7 +1535,7 @@ int td_get_max_sectors_header_increase(struct tdisk *td, sector_t max_sectors)
 	}
 	
 
-	new_header_size = header_size_byte/td->blocksize + ((header_size_byte%td->blocksize == 0) ? 0 : 1);
+	new_header_size = (size_t)td_header_blocks(td->index_offset_byte, max_sectors, sizeof(struct sector_index), td->blocksize);
 
 	return (int)(new_header_size - td->header_size);
 }
@@ -1618,13 +1568,13 @@ int td_set_max_sectors(struct tdisk *td, sector_t max_sectors)
 	//Just casting and hoping that it was previously checked using td_get_max_sectors_header_increase
 	size_t header_size_byte = (size_t)(td->index_offset_byte + max_sectors * sizeof(struct sector_index));
 
-	size_t new_header_size = header_size_byte/td->blocksize + ((header_size_byte%td->blocksize == 0) ? 0 : 1);
+	size_t new_header_size = (size_t)td_header_blocks(td->index_offset_byte, max_sectors, sizeof(struct sector_index), td->blocksize);
 
 	struct sector_index *new_indices;
 	struct sorted_sector_index *new_sorted_sectors;
 
 	//Simply casting. If header_size_byte didn't overflow, this shouln'd overflow as well
-	sector_t new_max_sectors = __div64_32_nomod(new_header_size*td->blocksize - td->index_offset_byte, sizeof(struct sector_index));
+	sector_t new_max_sectors = (sector_t)td_max_sectors_for_header(new_header_size, td->index_offset_byte, sizeof(struct sector_index), td->blocksize);
 
 	if(td->header_size == new_header_size)return 0;
 
@@ -1680,19 +1630,13 @@ int td_set_max_sectors(struct tdisk *td, sector_t max_sectors)
   * This function checks if the given file can be
   * added as internal device to the tDisk
  **/
-static int td_add_check_file(struct tdisk *td, fmode_t mode, struct block_device *bdev, struct file *file)
+static int td_add_check_file(struct tdisk *td, blk_mode_t mode, struct block_device *bdev, struct file *file)
 {
 	struct inode *inode;
 	struct address_space *mapping;
 
-#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,10,234)
-	struct block_device *bdev_file = file->f_mapping->host->i_bdev;
-#else
-	struct block_device *bdev_file = I_BDEV(file->f_mapping->host);
-#endif
-
 	//Don't add current tDisk as backend file
-	if(file_is_tdisk(file, TD_MAJOR) && bdev_file == bdev)
+	if(S_ISBLK(file->f_mapping->host->i_mode) && file_bdev(file)->bd_disk == td->kernel_disk)
 	{
 		printk(KERN_WARNING "tDisk: Can't add myself as a backend file\n");
 		return -EINVAL;
@@ -1709,7 +1653,7 @@ static int td_add_check_file(struct tdisk *td, fmode_t mode, struct block_device
 	}
 
 	//Check rw permissions
-	if(!(file->f_mode & FMODE_WRITE) || !(mode & FMODE_WRITE))
+	if(!(file->f_mode & FMODE_WRITE) || !(mode & BLK_OPEN_WRITE))
 	{
 		if(td->internal_devices_count && !(td->flags & TD_FLAGS_READ_ONLY))
 		{
@@ -1800,7 +1744,7 @@ static sector_t find_move_help_sector(struct tdisk *td, tdisk_index disk, sector
   * index operation (WRITE, READ, TD_COMPARE), adds it to the tDisk
   * and informs user space about any changes (size, partitions...)
  **/
-static int td_add_disk(struct tdisk *td, fmode_t mode, struct block_device *bdev, struct internal_device_add_parameters __user *arg)
+static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *bdev, struct internal_device_add_parameters __user *arg)
 {
 	struct address_space *mapping;
 	struct tdisk_header header;
@@ -1991,7 +1935,9 @@ static int td_add_disk(struct tdisk *td, fmode_t mode, struct block_device *bdev
 
 	//set_device_ro(bdev, (td->flags & TD_FLAGS_READ_ONLY) != 0); //TODO move to function where tdisk is created
 
-	td->block_device = bdev;
+	//Use the whole disk device and not the bdev given by the ioctl
+	//which might be a partition or can be closed in the meantime
+	td->block_device = td->kernel_disk->part0;
 
 	//Perform index operations
 	switch(index_operation_to_do)
@@ -2359,7 +2305,7 @@ static int td_remove_disk(struct tdisk *td, tdisk_index disk)
 	//Set new size
 	new_disk_size = 0;
 	for(i = 1; i <= td->internal_devices_count; ++i)
-		new_disk_size += td->internal_devices[i].size_blocks;
+		new_disk_size += td->internal_devices[i-1].size_blocks;
 	new_disk_size -= __div64_32_nomod(new_disk_size * td->percent_cache, 100);
 	td->size_blocks = new_disk_size;
 
@@ -2497,8 +2443,10 @@ static int td_clear_access_count(struct tdisk *td)
 
 	for(i = 0; i < td->max_sectors; ++i)
 	{
+		//Only the access count is reset. The sector must stay marked as used,
+		//otherwise the initial optimization would remap it (index only, without
+		//moving the data) the next time it is accessed and the data would be lost.
 		RESET_ACCESS_COUNT(td->sorted_sectors[i].physical_sector->access_count);
-		SET_UNUSED_SECTOR(td->sorted_sectors[i].physical_sector->access_count);
 	}
 
 	return 0;
@@ -2526,7 +2474,7 @@ static int td_get_debug(struct tdisk *td, struct tdisk_debug_info __user *arg)
 /**
   * This function handles all ioctl coming from userspace
  **/
-static int td_ioctl(struct block_device *bdev, fmode_t mode, unsigned int cmd, unsigned long arg)
+static int td_ioctl(struct block_device *bdev, blk_mode_t mode, unsigned int cmd, unsigned long arg)
 {
 	struct tdisk *td = bdev->bd_disk->private_data;
 	int err;
@@ -2578,7 +2526,7 @@ static int td_ioctl(struct block_device *bdev, fmode_t mode, unsigned int cmd, u
   * This function handles all ioctl coming from userspace.
   * Compatibility version.
  **/
-static int td_compat_ioctl(struct block_device *bdev, fmode_t mode, unsigned int cmd, unsigned long arg)
+static int td_compat_ioctl(struct block_device *bdev, blk_mode_t mode, unsigned int cmd, unsigned long arg)
 {
 	int err;
 
@@ -2610,9 +2558,9 @@ static int td_compat_ioctl(struct block_device *bdev, fmode_t mode, unsigned int
   * This function is called by the kernel whenever it
   * it needs the device. This is useful for us to count the references
  **/
-static int td_open(struct block_device *bdev, fmode_t mode)
+static int td_open(struct gendisk *disk, blk_mode_t mode)
 {
-	struct tdisk *td = bdev->bd_disk->private_data;
+	struct tdisk *td = disk->private_data;
 	if(!td)return -ENXIO;
 
 	atomic_inc(&td->refcount);
@@ -2624,7 +2572,7 @@ static int td_open(struct block_device *bdev, fmode_t mode)
   * This function is called by the kernel whenever it doesn't
   * need the device anymore.
  **/
-static void td_release(struct gendisk *disk, fmode_t mode)
+static void td_release(struct gendisk *disk)
 {
 	struct tdisk *td = disk->private_data;
 
@@ -2803,7 +2751,7 @@ static enum worker_status td_queue_work(void *private_data, struct kthread_work 
 		struct td_command *cmd = container_of(work, struct td_command, td_work);
 		int ret = 0;
 
-		if((cmd->rq->cmd_flags & REQ_WRITE) && (td->flags & TD_FLAGS_READ_ONLY))
+		if(rq_is_write(cmd->rq) && (td->flags & TD_FLAGS_READ_ONLY))
 			ret = -EIO;
 		else if(td->internal_devices_count == 0)
 			ret = -EIO;
@@ -2833,8 +2781,9 @@ static enum worker_status td_queue_work(void *private_data, struct kthread_work 
 	#elif LINUX_VERSION_CODE <= KERNEL_VERSION(4,11,12)
 		blk_mq_complete_request(cmd->rq, ret ? -EIO : 0);
 	#else
-		//TODO? cmd->ret = -EIO;
-		blk_mq_complete_request(cmd->rq);
+		//We don't register a .complete handler, therefore the request
+		//must be finished directly with its status
+		blk_mq_end_request(cmd->rq, ret ? BLK_STS_IOERR : BLK_STS_OK);
 	#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
 #endif //ASYNC_OPERATIONS
 
@@ -2989,12 +2938,36 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 
 	disk = td->kernel_disk = alloc_disk(1);
 	if(!disk)goto out_free_queue;
-#else
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(6,9,0)
 	disk = td->kernel_disk = blk_mq_alloc_disk(&td->tag_set, td);
-	if(!disk)goto out_cleanup_tags;
-	
+	if(IS_ERR(disk))
+	{
+		err = (int)PTR_ERR(disk);
+		goto out_cleanup_tags;
+	}
+
 	td->queue = disk->queue;
 	blk_queue_flag_set(QUEUE_FLAG_NOMERGES, td->queue);
+#else
+	{
+		//Since kernel 6.9 the queue limits are handed over when the disk is
+		//allocated. BLK_FEAT_WRITE_CACHE is required so that the block layer
+		//actually forwards flush requests to us (otherwise fsync() on the
+		//tDisk would never reach the underlying files).
+		struct queue_limits lim = {
+			.features = BLK_FEAT_WRITE_CACHE,
+		};
+
+		disk = td->kernel_disk = blk_mq_alloc_disk(&td->tag_set, &lim, td);
+		if(IS_ERR(disk))
+		{
+			err = (int)PTR_ERR(disk);
+			goto out_cleanup_tags;
+		}
+
+		td->queue = disk->queue;
+		blk_queue_flag_set(QUEUE_FLAG_NOMERGES, td->queue);
+	}
 #endif
 
 	td->queue->queuedata = td;
@@ -3029,14 +3002,24 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 	atomic_set(&td->refcount, 0);
 	td->number		= params->minornumber;
 	spin_lock_init(&td->tdisk_lock);
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,16,20)
 	disk->major		= TD_MAJOR;
 	disk->first_minor	= params->minornumber;
+#endif //Newer kernels allocate major/minor dynamically (extended devt)
 	disk->fops		= &td_fops;
 	disk->private_data	= td;
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,13,19)
 	disk->queue		= td->queue;
+#endif
 	//set_blocksize(td->block_device, blocksize);	TODO?
 	sprintf(disk->disk_name, "td%d", params->minornumber);
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,13,19)
 	add_disk(disk);
+#else
+	err = add_disk(disk);
+	if(err)goto out_stop_worker;
+#endif
+
 	*t = td;
 
 	DEBUG_POINT(&td->debug, "tDisk: new disk %s: blocksize: %u, header size: %u sec\n", disk->disk_name, params->blocksize, td->header_size);
@@ -3044,12 +3027,15 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 
 	return td->number;
 
+out_stop_worker:
+	td_stop_worker_thread(td);
 out_free_disk:
-        del_gendisk(td->kernel_disk);
-
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(5,13,19)
+	del_gendisk(td->kernel_disk);
 out_free_queue:
 	blk_cleanup_queue(td->queue);
+#else
+	put_disk(td->kernel_disk);
 #endif
 
 out_cleanup_tags:
@@ -3122,9 +3108,11 @@ int tdisk_remove(struct tdisk *td)
 
 	del_gendisk(td->kernel_disk);
 
-	blk_mq_free_tag_set(&td->tag_set);
-
+	//The queue lives as long as the disk, so the disk must be
+	//released before the tag set is freed
 	put_disk(td->kernel_disk);
+
+	blk_mq_free_tag_set(&td->tag_set);
 
 	vfree(td->sorted_sectors);
 	vfree(td->indices);

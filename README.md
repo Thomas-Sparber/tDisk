@@ -1,74 +1,130 @@
 # tDisk
-A linux kernel module for high performance multi-tier storage with additional features
+
+tDisk is a Linux kernel module for high-performance multi-tier storage.
+It combines several disks, partitions or files into one block device
+(`/dev/tdX`) and keeps the frequently used data on the fastest device,
+fully automatic and transparent to the filesystem on top.
+
+A typical setup: a small SSD plus a large HDD form one disk with
+(almost) the capacity of both and (mostly) the speed of the SSD.
+
+tDisk is about performance, not redundancy. If you need both, put it on
+top of (or below) e.g. mdadm.
 
 # Features
 
-## Base features
-tDisk combines multiple disks/partitions/files into one big disk with the capacity of (almost) the sum of all disks.
-tDisks performs some internal measures to optimize the performance of the disk.
-tDisk is not meant for redundancy but for performance improvement but of course it is possible to combine tDisk e.g. with mdadm to create a high performance redundant disk.
-tDisk also contains a plugin environment (which is executed in user space) which allows to use any kind of storage as tDisk, e.g. a Dropbox plugin was created to use the dropbox cloud storage with a tDisk
+## Combining devices
+Any number of devices (up to 254) can be added to a tDisk: block devices,
+partitions, regular files or plugins (see below). The capacity of the
+tDisk is the sum of all devices minus a small header and a configurable
+cache reserve (default 10%).
 
-## Sector swapping
-tDisk internally counts the number of usage per sector. If a sector is more used than an other one it is moved to a disk with better performance.
-To accomplish this a kernel thread is executed when the disk is idle to re-arrange/move the sectors according to their usage
+The tDisk is split into blocks of a fixed size (the *blocksize*, chosen
+when the tDisk is created). A mapping table stores for each logical block
+on which device and at which physical position it currently lives. This
+table is stored on every device, so a tDisk can be re-assembled from its
+devices at any time, in any order.
 
-## Initial optimization
-The process of finding an optimal sector at first write is called "initial optimization". Immagine the following: A new tDisk is created and therefore does not containn any data.
-So if data is written to the disk it doesn't matter to which physical position, because the entire disk is empty.
-If the filsystem wants to write data to the tDisk to a slow underlying device, this specific sector is swapped with a sector lying on a high performance disk for optimal performance.
-Of course this optimization can only be performed if there is free space on the tDisk
+## Automatic performance measurement
+When a device is added, tDisk measures its read speed. Devices are ranked
+by this measurement, not by the order in which they were added. (Timing of
+every single request can be enabled with `MEASURE_PERFORMANCE` in
+`kernel_module/include/tdisk/config.h`.)
 
-## Caching
-Actually this is a combination of the two optimizations above: tDisk always tries to keep some free space on the underlying disk with the best performance.
-In order to accomplish this, sectors are moved to lower performing disks during idle time.
-This makes it possible that there is always some high performance free space in case some date need to be stored.
+## Sector swapping (hot data moves to fast devices)
+tDisk counts how often every block is accessed. When the disk is idle, a
+background thread moves the most used blocks to the fastest device and
+less used ones to slower devices. Every device has a spare block which is
+used as temporary storage while two blocks are swapped, and the mapping
+table is updated after each step.
+
+## Initial optimization (new data lands on fast devices)
+On a fresh tDisk it doesn't matter where data is physically stored. So
+when a block is written for the first time and it is mapped to a slow
+device, tDisk simply remaps it to a free block on a faster device. New
+data is therefore written at the speed of the fastest device right away,
+without waiting for the background optimization.
+
+## Cache reserve
+tDisk keeps some free space on the fastest device (the cache reserve,
+`percent_cache`). Rarely used blocks are moved down to slower devices
+during idle time, so there is always fast free space for new writes.
 
 ## Plugins
-Plugins are executed in userspace and tDisk uses netlink to communicate with them. A plugin acts like a physical disk which can be added to a tDisk.
-There are two plugins in the repository:
- - blackhole which just acts as a "fake" device. This can be used e.g. to measure performance to userspace
- - dropbox allows the connection to a dropbox account. You need to provide your dropbox' consumer key and secret in the dropbox.cpp file. The data is stored in several files. For testing purposes I created a tDisk with one physical disk and one dropbox disk. The physical disk obviously was used for performance so that e.g. the filesystem, could be stored there. the dropbox "disk" was used for storage. Just for fun, a tDisk with a capacity of 1 EB was created and was actuall usable :-)
+Plugins are userspace programs that act like a device. They talk to the
+kernel module via generic netlink, so a plugin can be anything that can
+store data. Two plugins are included:
+ - **blackhole**: discards writes and returns zeros. Useful to measure the
+   overhead of the plugin path. The size can be given as argument, e.g.
+   `./blackhole 68719476736` for 64 GiB.
+ - **dropbox**: stores the data in a Dropbox account (you need to add your
+   consumer key and secret in `dropbox.cpp`). Combined with a local disk
+   for the hot data (e.g. the filesystem metadata), this gave a usable
+   tDisk with a capacity of 1 EB :-)
+
+Note that the mapping table is kept in RAM (about 50 bytes per block, e.g. 50 MiB for 1 TiB with 1 MiB blocks), so
+choose the blocksize according to the total size.
 
 # Building
-The kernel module is currently supported on linux kernels 3.19 - 4.8.
-But I tried to build it on a 4.14 linux kernel which only resulted in some minor compilation errors which shouldn't be hard to fix.
-Maybe I will fix it in the near future.
 
-The userspace backend needs the following packages as requirement:
- - build-essential
- - libext2fs-dev 
- - linux-headers
- - libparted-dev
- - libnl-3-dev
- - libnl-genl-3-dev
- - libcurl4-openssl-dev
- - libjsoncpp-dev
+The kernel module was originally written for Linux 3.19 - 4.8 and has been
+ported to current kernels (tested on Debian 13 with 6.12). Older kernels are
+not tested anymore. The userspace backend needs:
 
-In order to build the kernel module and the userspace backend you can just type `make` at the root folder.
+    build-essential linux-headers-$(uname -r) libext2fs-dev libparted-dev
+    libnl-3-dev libnl-genl-3-dev libcurl4-openssl-dev libjsoncpp-dev
+
+Then run `make` in the root folder. It builds the kernel module and the
+backend.
 
 # Usage
 
-To load the kernel driver, type `insmod kernel_module/tdisk_tools.ko` and then the main driver `insmod kernel_module/tdisk.ko`. You can type `dmesg` to see if the driver loaded properly.
+Load the module:
 
-After the module is loaded you can create a new tdisk using the userspace backend. Here I will demonstrate how to create a tDisk using two files as underlying devices:
+    sudo insmod kernel_module/tdisk.ko
+
+This creates the control device `/dev/td-control`. Check `dmesg` if it
+didn't load properly.
+
+The following example combines a small and a big file into one tDisk:
 
     cd backend
-    dd if=/dev/zero of=small-disk bs=1M count=10 #first disk, 10MiB
-    dd if=/dev/zero of=big-disk bs=1M count=1000 # second disk, 1GiB
-    ./tdisk add 16384 #block size of tDisk. 16384 is suitable for such a small disk but probably too small for an actual disk
-    ./tdisk add_disk /dev/td0 small-disk
-    ./tdisk add_disk /dev/td0 big-disk
+    dd if=/dev/zero of=small-disk bs=1M count=10     # "fast" device, 10 MiB
+    dd if=/dev/zero of=big-disk bs=1M count=1000     # "slow" device, 1 GiB
+    sudo ./tdisk add 16384                           # new tDisk with 16 KiB blocks, prints e.g. /dev/td0
+    sudo ./tdisk add_disk /dev/td0 small-disk
+    sudo ./tdisk add_disk /dev/td0 big-disk
 
-Now the tDisk is created as a combination of the two files. Now we can proceed on creating a filesystem and actually mounting the disk
+`/dev/td0` can now be used like any other disk:
 
-    mkfs.ext4 /dev/td0
-    mkdir /media/tdisk
-    mount /dev/td0 /media/tdisk
+    sudo mkfs.ext4 /dev/td0
+    sudo mkdir /media/tdisk
+    sudo mount /dev/td0 /media/tdisk
 
-Now the tDisk is mounted under /media/tdisk and can be used as any regular disk. In a real workl scenario you would not use a small file, but an actual disk e.g. `/dev/sda` or maybe just a partition `/dev/sda1` *ATTENTION* All data will be removed on the disk once added to the tDisk!!
+In a real setup you would use disks or partitions (e.g. `/dev/sdb`)
+instead of files. **Attention: all data on a device is lost when it is
+added to a tDisk for the first time!**
 
-Here is the full list of arguments supported by the user space backend:
+To take the tDisk apart, unmount it and run `sudo ./tdisk remove /dev/td0`.
+Adding the same devices again later restores the tDisk with all its data.
+
+By default the backend stores what you do in a config file (`tdisk.config`)
+so the setup can be restored with `load_config_file`. Use
+`--temporary=yes` to skip that. See `backend/example.config` for the format.
+
+# Tests
+
+`tests/` contains unit tests and integration tests (I/O integrity,
+persistence, tiering with a fast and an artificially slowed down device,
+plugins). They only use temporary files and loop devices:
+
+    sudo tests/run_all.sh
+
+See [tests/README.md](tests/README.md) for details.
+
+# Backend commands
+
+Full list of commands and options of the userspace backend (`backend/tdisk`):
 
 ```
 Usage: ./tdisk ([options]) [command] [command-arguments...]

@@ -11,8 +11,7 @@
 #include "helpers.h"
 #include <tdisk/config.h>
 
-#pragma GCC system_header
-#include <linux/timex.h>
+#include "kernel_headers.h"
 
 /**
   * Calculates the amount of measured records-1
@@ -27,13 +26,17 @@
   * over the last (1 << MEASURE_RECORDS_SHIFT)
   * requests
  **/
-inline static void update_performance(int direction, u64 startTime, u64 endTime, unsigned int length, struct device_performance *perf)
+inline static void update_performance(int direction, u64 startTime, u64 endTime, u64 length, struct device_performance *perf)
 {
-	unsigned long diff;
-	unsigned long long time = endTime - startTime;
-	__div64_32(&time, length);
+	u64 diff;
+	u64 time;
 
-	if(perf == NULL)return;
+	if(perf == NULL || length == 0)return;
+
+	//All performance values are in nanoseconds per 4 KiB. This way the
+	//measurement when a device is added (MEASURE_PING_PERFORMANCE) and
+	//the measurement of every request (MEASURE_PERFORMANCE) use the same unit.
+	time = div64_u64((endTime - startTime) << 12, length);
 
 	switch(direction)
 	{
@@ -98,6 +101,8 @@ inline static void update_performance(int direction, u64 startTime, u64 endTime,
 		perf->avg_write_time_cycles = perf->avg_write_time_cycles >> MEASURE_RECORDS_SHIFT;
 		perf->mod_stdev_write = perf->stdev_write_time_cycles & PREVIOUS_RECORDS;
 		perf->stdev_write_time_cycles = perf->stdev_write_time_cycles >> MEASURE_RECORDS_SHIFT;
+		break;
+	default:
 		break;
 	}
 }

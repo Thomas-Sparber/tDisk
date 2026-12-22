@@ -1,6 +1,8 @@
 #ifndef WRITEBUFFER_HPP
 #define WRITEBUFFER_HPP
 
+#include <algorithm>
+#include <cstring>
 #include <ctime>
 #include <deque>
 #include <vector>
@@ -55,12 +57,13 @@ public:
 
 	bool append(unsigned long long offset, const char *data, std::size_t length)
 	{
-		if(offset + length == buffer.front().pos)
+		if(!buffer.empty() && offset + length == buffer.front().pos)
 			buffer.emplace_front(offset, data, length);
 		else
 			buffer.emplace_back(offset, data, length);
 
 		lastAccessTime = std::time(nullptr);
+
 		return size() >= maxBytes;
 	}
 
@@ -71,7 +74,7 @@ public:
 		if(buffer.empty())
 		{
 			outPos = 0;
-			return std::move(ret);
+			return ret;
 		}
 		else outPos = buffer.front().pos;
 
@@ -80,7 +83,7 @@ public:
 
 		lastAccessTime = std::time(nullptr);
 		buffer.clear();
-		return std::move(ret);
+		return ret;
 	}
 
 	bool read(unsigned long long offset, char *data, std::size_t length)
@@ -88,21 +91,32 @@ public:
 		if(buffer.empty())return false;
 		if(buffer.front().pos > offset || buffer.back().pos+buffer.back().data.size() < offset+length)return false;
 
+		//The elements are contiguous (see canBeCombined)
+		unsigned long long pos = offset;
 		for(const WriteBufferElement &e : buffer)
 		{
-			std::size_t dataOffset = (std::size_t)(offset-e.pos);
-
-			for(std::size_t i = dataOffset; i < e.data.size() && length > 0; ++i)
-			{
-				(*data) = e.data[i];
-				data++;
-				length--;
-			}
-
 			if(length == 0)break;
+			if(e.pos + e.data.size() <= pos)continue;
+
+			const std::size_t start = (std::size_t)(pos - e.pos);
+			const std::size_t len = std::min(length, e.data.size() - start);
+			memcpy(data, &e.data[start], len);
+			data += len;
+			pos += len;
+			length -= len;
 		}
 
 		return true;
+	}
+
+	/**
+	  * Returns whether the buffer contains data of the given range
+	 **/
+	bool intersects(unsigned long long offset, std::size_t length) const
+	{
+		for(const WriteBufferElement &e : buffer)
+			if(e.pos < offset + length && e.pos + e.data.size() > offset)return true;
+		return false;
 	}
 
 private:

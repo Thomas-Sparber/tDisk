@@ -1,6 +1,7 @@
 #ifndef COMMUNICATION_HERLPER_HPP
 #define COMMUNICATION_HERLPER_HPP
 
+#include <cstdint>
 #include <errno.h>
 #include <netlink/netlink.h>
 #include <netlink/types.h>
@@ -38,8 +39,9 @@ inline Arg<type,T> createArg(const T &t)
 template <int type, typename std::enable_if<type == c::NLTD_PLUGIN_NAME, bool>::type* = nullptr>
 inline void addNlArg(nl_msg *msg, const std::string &name)
 {
-	char tempName[NLTD_MAX_NAME];
-	strncpy(tempName, name.c_str(), NLTD_MAX_NAME);
+	//The kernel expects a terminated string of NLTD_MAX_NAME bytes
+	char tempName[NLTD_MAX_NAME] = {};
+	strncpy(tempName, name.c_str(), NLTD_MAX_NAME - 1);
 	int ret = nla_put(msg, c::NLTD_PLUGIN_NAME, NLTD_MAX_NAME, tempName);
 	if(ret)throw PluginException("Can't add argument name to message: ", nl_geterror(ret));
 }

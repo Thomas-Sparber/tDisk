@@ -18,6 +18,18 @@
 #define SIZE 65438
 
 /**
+  * Limits the amount of requests which are sent to plugins without an
+  * answer yet. Without a limit the asynchronous operations send all
+  * segments of a request at once, which overflows the receive buffer of
+  * the netlink socket of the plugin (genlmsg_unicast fails with EAGAIN).
+ **/
+#define NLTD_MAX_INFLIGHT 16
+
+/** How often a message is sent again if the receive buffer of the plugin is full (about 1s) **/
+#define NLTD_SEND_RETRIES 2000
+static struct semaphore nltd_inflight;
+
+/**
   * Controls access to the registered plugins
  **/
 spinlock_t plugin_lock;
@@ -326,6 +338,7 @@ static int genl_finished(struct sk_buff *skb, struct genl_info *info)
 		req->callback(req->userobject, ret);
 
 	kfree(req);
+	up(&nltd_inflight);
 	return 0;
 }
 
@@ -389,7 +402,7 @@ static struct genl_family genl_tdisk_family = {
   * operations. This callback simply wakes up the waiting
   * process and sets the result code.
  **/
-void sync_request_callback(void *data, long ret)
+static void sync_request_callback(void *data, long ret)
 {
 	struct sync_request *sync = data;
 	sync->ret = ret;
@@ -452,7 +465,7 @@ int nltd_is_registered(const char *plugin)
   * values and sends the message to the plugin with
   + the given name.
  **/
-int nltd_send_async(const char *plugin, loff_t offset, char *buffer, unsigned int length, int operation, plugin_callback callback, void *userobject)
+static int nltd_send_async(const char *plugin, loff_t offset, char *buffer, unsigned int length, int operation, plugin_callback callback, void *userobject)
 {
 	int err;
 	void *hdr;
@@ -472,6 +485,10 @@ int nltd_send_async(const char *plugin, loff_t offset, char *buffer, unsigned in
 	//0 means plugin is not registered
 	err = -ENODEV;
 	if(port == 0)goto error;
+
+	//Wait until the plugin answered enough of the previous requests.
+	//The semaphore is released when the request is finished.
+	down(&nltd_inflight);
 
 	//Allocate message
 	err = -ENOMEM;
@@ -542,9 +559,24 @@ int nltd_send_async(const char *plugin, loff_t offset, char *buffer, unsigned in
 	//Send message
 	genlmsg_end(msg, hdr);
 
-	//genlmsg_unicast always consumes the message, also in case
-	//of an error. So it must not be freed again here.
-	err = genlmsg_unicast(&init_net, msg, port);
+	//genlmsg_unicast always consumes the message, also in case of an error.
+	//If the receive buffer of the plugin is full (EAGAIN), the message is
+	//sent again after a short pause. An additional reference keeps the
+	//message alive for that.
+	{
+		unsigned int tries;
+
+		for(tries = 0; ; ++tries)
+		{
+			skb_get(msg);
+			err = genlmsg_unicast(&init_net, msg, port);
+			if(err != -EAGAIN || tries >= NLTD_SEND_RETRIES || in_atomic())break;
+			usleep_range(200, 1000);
+		}
+
+		//Dropping the additional reference
+		kfree_skb(msg);
+	}
 	if(err)goto error;
 	return 0;
 
@@ -565,10 +597,15 @@ int nltd_send_async(const char *plugin, loff_t offset, char *buffer, unsigned in
 	if(req != NULL)
 	{
 		//Obviously the request also needs to be removed
-		//from the global requests list.
-		pop_request(req->seq_nr);
-		kfree(req);
+		//from the global requests list. If it is not in the list anymore
+		//it was already finished (e.g. timed out) and the semaphore released.
+		if(pop_request(req->seq_nr))
+		{
+			kfree(req);
+			up(&nltd_inflight);
+		}
 	}
+	else if(port != 0)up(&nltd_inflight);
 
 	return err;
 }
@@ -675,7 +712,7 @@ struct task_struct *timeout_thread;
   * This assures that every request is completed - 
   * with or without error
  **/
-int clear_timed_out_requests(void *data)
+static int clear_timed_out_requests(void *data)
 {
 	int amount = 0;
 	struct pending_request *n;
@@ -709,6 +746,7 @@ int clear_timed_out_requests(void *data)
 			printk(KERN_DEBUG "tDisk: Timing out request %u: start-time: %lus %lums\n", request->seq_nr, time/1000, (time%1000));
 			if(request->callback)request->callback(request->userobject, -ETIMEDOUT);
 			kfree(request);
+			up(&nltd_inflight);
 			amount++;
 		}
 
@@ -729,6 +767,7 @@ int nltd_register()
 
 	spin_lock_init(&request_lock);
 	spin_lock_init(&plugin_lock);
+	sema_init(&nltd_inflight, NLTD_MAX_INFLIGHT);
 
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(4,9,337)
 	ret = genl_register_family_with_ops(&genl_tdisk_family, genl_tdisk_ops);
@@ -774,6 +813,7 @@ void nltd_unregister()
 	{
 		if(request->callback)request->callback(request->userobject, -ETIMEDOUT);
 		kfree(request);
+		up(&nltd_inflight);
 	}
 
 	genl_unregister_family(&genl_tdisk_family);

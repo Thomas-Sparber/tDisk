@@ -20,32 +20,28 @@ inline string getFileName(const string &tDiskPath, unsigned int i)
 	return utils::concat("/",tDiskPath,"/",i,".td");
 }
 
-DropboxTDisk::DropboxTDisk(const string &str_tDiskPath, unsigned int ui_blocksize, unsigned long long llu_size, unsigned int maxHistoryBuffer) :
-	Plugin(),
-	Dropbox(),
+DropboxTDisk::DropboxTDisk(const DropboxConfig &config) :
+	Plugin("", config.blocksize, 50),
+	Dropbox(config.consumerKey, config.consumerSecret, config.accessToken),
 	user(),
-	tDiskPath(str_tDiskPath),
-	blocksize(ui_blocksize),
-	size(llu_size),
-	dropboxHistory(maxHistoryBuffer)
+	tDiskPath(config.path),
+	blocksize(config.blocksize),
+	size(config.size),
+	dropboxHistory(config.history)
 {
 	if(!tDiskPath.empty() && tDiskPath[0] == '/')tDiskPath = tDiskPath.substr(1);
 	if(!tDiskPath.empty() && tDiskPath[tDiskPath.length()-1] == '/')tDiskPath = tDiskPath.substr(0, tDiskPath.length()-1);
-}
 
-DropboxTDisk::DropboxTDisk(const string &str_accessToken, const string &str_tDiskPath, unsigned int ui_blocksize, unsigned long long llu_size, unsigned int maxHistoryBuffer) :
-	Plugin("", ui_blocksize, 50),
-	Dropbox(str_accessToken),
-	user(),
-	tDiskPath(str_tDiskPath),
-	blocksize(ui_blocksize),
-	size(llu_size),
-	dropboxHistory(maxHistoryBuffer)
-{
-	if(!tDiskPath.empty() && tDiskPath[0] == '/')tDiskPath = tDiskPath.substr(1);
-	if(!tDiskPath.empty() && tDiskPath[tDiskPath.length()-1] == '/')tDiskPath = tDiskPath.substr(0, tDiskPath.length()-1);
-	user = loadDropboxUser();
-	Plugin::setName(utils::concat("dropbox_",user,"_",tDiskPath));
+	string pluginName = config.name;
+	if(pluginName.empty())
+	{
+		user = loadDropboxUser();
+		pluginName = utils::concat("dropbox_", user, "_", tDiskPath);
+	}
+
+	//The name is used as file name (/run/tdisk/plugins/<name>)
+	for(char &c : pluginName)if(c == '/')c = '_';
+	Plugin::setName(pluginName);
 }
 
 string DropboxTDisk::loadDropboxUser() const

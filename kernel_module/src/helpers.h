@@ -8,16 +8,7 @@
 #ifndef HELPERS_H
 #define HELPERS_H
 
-#pragma GCC system_header
-#include <linux/aio.h>
-#include <linux/bio.h>
-#include <linux/blk-mq.h>
-#include <linux/blkdev.h>
-#include <linux/fs.h>
-#include <linux/file.h>
-#include <linux/list.h>
-#include <linux/uio.h>
-#include <linux/version.h>
+#include "kernel_headers.h"
 
 #define GET_MACRO(_0, _1, _2, _3, _4, _5, _6, NAME, ...) NAME
 
@@ -88,18 +79,24 @@
 		} \
 	} while(0)
 
-//#ifndef __div64_32_DEFINED
-uint32_t __div64_32(uint64_t *n, uint32_t base);
-//#endif
+/**
+  * Divides *n by base, stores the result in *n and returns the remainder.
+  * Works on 32 and 64 bit kernels.
+ **/
+inline static uint32_t td_div64_32(uint64_t *n, uint32_t base)
+{
+	uint32_t rem;
+	*n = div_u64_rem(*n, base, &rem);
+	return rem;
+}
 
 /**
   * This function simply returns the division result
   * of the numbers and omits the mod
  **/
-inline static uint64_t __div64_32_nomod(uint64_t n, uint32_t base)
+inline static uint64_t td_div64_32_nomod(uint64_t n, uint32_t base)
 {
-	__div64_32(&n, base);
-	return n;
+	return div_u64(n, base);
 }
 
 #endif //HELPERS_H

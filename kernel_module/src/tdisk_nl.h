@@ -11,17 +11,7 @@
 #include <tdisk/config.h>
 #include <tdisk/interface.h>
 
-#pragma GCC system_header
-#include <linux/completion.h>
-#include <linux/genetlink.h>
-#include <linux/kthread.h>
-#include <linux/skbuff.h>
-#include <linux/spinlock.h>
-#include <linux/timer.h>
-#include <linux/version.h>
-#include <net/genetlink.h>
-#include <net/net_namespace.h>
-#include <net/sock.h>
+#include "kernel_headers.h"
 
 #ifdef USE_NETLINK
 

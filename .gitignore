@@ -16,7 +16,6 @@
 *.mod.c
 *.o.cmd
 .tmp_versions
-kernel_module/src/tdisk_tools_config.h
 Module.symvers
 modules.order
 kernel_module/.Module.symvers.cmd
@@ -32,7 +31,9 @@ slow_disk
 # Executables
 backend/fileshare
 backend/plugins/blackhole/blackhole
+backend/plugins/filedisk/filedisk
 backend/plugins/dropbox/dropbox
+backend/plugins/dropbox/dropbox.conf
 backend/proxy/proxy
 backend/serial/serialport
 backend/serialport
@@ -63,3 +64,4 @@ client-gui/requests.db
 
 # Test binaries
 tests/unit/test_sector
+tests/unit/test_optimizer

@@ -275,14 +275,14 @@ BackendResult handleCommand(int argc, char **args)
 	if(options.getOptionBoolValue("config-only") && options.getOptionBoolValue("temporary"))
 	{
 		r.error(BackendResultType::general, "config-only and temporary cannot be set at the same time.");
-		return std::move(r);
+		return r;
 	}
 
 	if(argc <= 1)
 	{
 		printHelp();
 		r.error(BackendResultType::general, "Please provide a command");
-		return std::move(r);
+		return r;
 	}
 
 	ci_string cmd = args[1];
@@ -293,13 +293,13 @@ BackendResult handleCommand(int argc, char **args)
 		{
 			vector<string> v_args(args+2, args+argc);
 			r = command.func(v_args, options);
-			return std::move(r);
+			return r;
 		}
 	}
 
 	printHelp();
 	r.error(BackendResultType::general, utils::concat("Unknown command ", cmd));
-	return std::move(r);
+	return r;
 }
 
 void printHelp()
@@ -316,7 +316,7 @@ void printHelp()
 		{
 			cout<<"[";
 			bool first = true;
-			for(const utils::ci_string value : o.getPredefinedValues())
+			for(const utils::ci_string &value : o.getPredefinedValues())
 			{
 				if(first)first = false;
 				else cout<<",";

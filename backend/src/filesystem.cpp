@@ -5,6 +5,7 @@
   *
  **/
 
+#include <cstdint>
 #include <atomic>
 #include <functional>
 #include <iostream>
@@ -89,7 +90,7 @@ fs::Device fs::getDevice(const string &name)
 	}
 	else throw BackendException("Unknown device type ", name);
 
-	return std::move(device);
+	return device;
 }
 
 void fs::getDevices(vector<Device> &out)
@@ -381,5 +382,5 @@ vector<FileAssignment> fs::getFilesOnDisk(const string &disk, vector<pair<unsign
 	});
 	performance::stop("getFilesOnDisk");
 
-	return std::move(result);
+	return result;
 }

@@ -5,6 +5,7 @@
   *
  **/
 
+#include <cstdint>
 #include <algorithm>
 #include <vector>
 
@@ -65,7 +66,7 @@ Device Device::getSplitted(uint64_t newsize) const
 	else
 		throw BackendException("Can't split a device of type ", type.getName());
 
-	return std::move(d);
+	return d;
 }
 
 bool Device::containsDevice(const std::string &n) const

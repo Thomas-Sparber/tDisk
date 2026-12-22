@@ -40,7 +40,7 @@ inline std::string encodeURI(const std::string &path, bool replaceSlash=true)
 		}
 	}
 	//curl_easy_cleanup(curl_handle);
-	return std::move(ret);
+	return ret;
 }
 
 /**

@@ -8,6 +8,7 @@
 #ifndef RESULTFORMATTER_HPP
 #define RESULTFORMATTER_HPP
 
+#include <cstdint>
 #include <map>
 #include <sstream>
 #include <string>

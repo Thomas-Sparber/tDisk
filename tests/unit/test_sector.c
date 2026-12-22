@@ -1,39 +1,35 @@
 /**
-  * Userspace unit tests for the pure helpers in kernel_module/src/tdisk_sector.h
+  * Userspace unit tests for kernel_module/src/tdisk_sector.h:
+  * index entry format, logarithmic access counter, header size calculation.
   * Build and run with: make -C tests/unit test
  **/
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
-typedef uint16_t u16;
 #include "../../kernel_module/src/tdisk_sector.h"
+#include "unit.h"
 
-static int failed = 0;
-static int passed = 0;
+/* ---- index entry ---- */
 
-#define CHECK(cond, msg) do { \
-	if(cond) { passed++; } \
-	else { failed++; printf("  FAIL (line %d): %s\n", __LINE__, msg); } \
-} while(0)
-
-/* ---- access count bit layout ---- */
-
-static void test_access_count(void)
+static void test_entry_format(void)
 {
-	u16 s = 0;
+	CHECK(sizeof(struct sector_index) == 6, "a sector index entry needs 6 bytes");
+}
+
+/* ---- access byte bit layout ---- */
+
+static void test_access_bits(void)
+{
+	uint8_t s = 0;
 
 	CHECK(!SECTOR_USED(s), "a zero sector is unused");
 	CHECK(ACCESS_COUNT(s) == 0, "a zero sector has access count 0");
 
-	INC_ACCESS_COUNT(s);
+	s = td_access_inc(s, 0);
 	CHECK(SECTOR_USED(s), "incrementing marks the sector as used");
 	CHECK(ACCESS_COUNT(s) == 1, "first increment gives count 1");
-
-	INC_ACCESS_COUNT(s);
-	INC_ACCESS_COUNT(s);
-	CHECK(ACCESS_COUNT(s) == 3, "count increments by one");
-	CHECK(SECTOR_USED(s), "sector stays used");
 
 	/* regression: clearing the access count must NOT mark the sector unused.
 	 * An unused sector gets remapped (index only, no data copy) by the initial
@@ -43,41 +39,98 @@ static void test_access_count(void)
 	CHECK(SECTOR_USED(s), "reset keeps the used flag");
 
 	SET_ACCESS_COUNT(s, 40);
-	CHECK(ACCESS_COUNT(s) == 40, "set access count");
-	CHECK(SECTOR_USED(s), "set access count keeps the used flag");
+	CHECK(ACCESS_COUNT(s) == 40 && SECTOR_USED(s), "set access count keeps the used flag");
 
 	SET_UNUSED_SECTOR(s);
-	CHECK(!SECTOR_USED(s), "set unused clears the used flag");
-	CHECK(ACCESS_COUNT(s) == 40, "set unused keeps the count");
+	CHECK(!SECTOR_USED(s) && ACCESS_COUNT(s) == 40, "set unused only clears the used flag");
 
 	s = 0;
-	SET_ACCESS_COUNT(s, 7);
-	CHECK(!SECTOR_USED(s) && ACCESS_COUNT(s) == 7, "set access count on unused sector keeps it unused");
+	SET_ACCESS_COUNT(s, TD_ACCESS_MAX);
+	CHECK(s == 0xFE, "max access count uses the 7 upper bits");
+}
 
-	/* the maximum count must fit into the 15 available bits */
+/* ---- logarithmic counter ---- */
+
+static void test_access_counter(void)
+{
+	uint8_t s = 0;
+	unsigned int i;
+	uint64_t n;
+	int monotonic = 1;
+	uint32_t prev = 0;
+
+	/* linear part: every access counts, no random number needed */
+	for(i = 0; i < TD_ACCESS_LINEAR; ++i)
+	{
+		CHECK(!td_access_inc_needs_random(s), "linear part needs no random number");
+		s = td_access_inc(s, 12345);
+	}
+	CHECK(ACCESS_COUNT(s) == TD_ACCESS_LINEAR, "linear part counts every access");
+	CHECK(td_access_inc_needs_random(s), "above the linear part a random number is needed");
+
+	/* probabilistic part: with rnd != 0 (low bits set) there is no increment */
+	CHECK(ACCESS_COUNT(td_access_inc(s, 1)) == TD_ACCESS_LINEAR, "no increment if random bits are not 0");
+	CHECK(ACCESS_COUNT(td_access_inc(s, 0)) == TD_ACCESS_LINEAR + 1, "increment if random bits are 0");
+
+	/* saturation */
+	s = 0; SET_ACCESS_COUNT(s, TD_ACCESS_MAX); s |= 1;
+	CHECK(!td_access_inc_needs_random(s), "saturated counter needs no random number");
+	CHECK(ACCESS_COUNT(td_access_inc(s, 0)) == TD_ACCESS_MAX, "counter saturates at the maximum");
+
+	/* the estimate grows monotonically and covers a large range */
+	for(i = 0; i <= TD_ACCESS_MAX; ++i)
+	{
+		uint32_t e = td_access_estimate(i);
+		if(e < prev)monotonic = 0;
+		prev = e;
+	}
+	CHECK(monotonic, "estimate is monotonic");
+	CHECK(td_access_estimate(TD_ACCESS_MAX) > 100000, "7 bits cover more than 100000 accesses");
+
+	/* statistical check: simulate accesses with a real random source and
+	 * compare the estimate with the real number of accesses */
+	srand(42);
+	for(n = 1000; n <= 100000; n *= 10)
+	{
+		uint64_t k;
+		double ratio;
+		s = 0;
+		for(k = 0; k < n; ++k)
+			s = td_access_inc(s, (uint32_t)rand() ^ ((uint32_t)rand() << 15));
+		ratio = (double)td_access_estimate(ACCESS_COUNT(s)) / (double)n;
+		CHECK(ratio > 0.5 && ratio < 2.0, "estimate is within factor 2 of the real access count");
+	}
+
+	/* decay halves the represented accesses and keeps the used flag */
+	for(i = 2; i <= TD_ACCESS_MAX; ++i)
+	{
+		uint8_t a = 0;
+		double ratio;
+		SET_ACCESS_COUNT(a, i);
+		a |= 1;
+		a = td_access_decay(a);
+		ratio = (double)td_access_estimate(ACCESS_COUNT(a)) / (double)td_access_estimate(i);
+		CHECK(SECTOR_USED(a), "decay keeps the used flag");
+		if(i < 8)CHECK(ACCESS_COUNT(a) == i / 2, "decay of small counts halves (rounded down)");
+		else CHECK(ratio >= 0.4 && ratio <= 0.6, "decay halves the represented access count");
+	}
 	s = 0;
-	SET_ACCESS_COUNT(s, 0x7FFF);
-	CHECK(s == 0xFFFE, "max access count uses 15 bits");
+	CHECK(td_access_decay(s) == 0, "decay of an unused sector stays unused");
 }
 
 /* ---- header / index size calculation ---- */
 
-#define IDX 11 /* sizeof(struct sector_index): u64 + u16 + u8, packed */
+#define IDX ((uint64_t)sizeof(struct sector_index))
 
 static void test_header_blocks(void)
 {
-	/* nothing to store besides the header: one block */
 	CHECK(td_header_blocks(128, 0, IDX, 16384) == 1, "header only needs one block");
-
-	/* exactly fills a block */
 	CHECK(td_header_blocks(0, 16384 / IDX, IDX, 16384) == 1, "indices which fit exactly need one block");
 	CHECK(td_header_blocks(0, 16384 / IDX + 1, IDX, 16384) == 2, "one index more needs a second block");
-
-	/* exact multiple of the blocksize (no rounding up) */
 	CHECK(td_header_blocks(0, 4096, 4, 16384) == 1, "exact fit with index size 4");
 	CHECK(td_header_blocks(0, 4097, 4, 16384) == 2, "one over an exact fit");
 
-	/* large disk: 1 TiB with 16 KiB blocks = 2^26 sectors, > 32 bit byte count */
+	/* large disk: 1 TiB with 16 KiB blocks = 2^26 sectors */
 	{
 		uint64_t sectors = 1ULL << 26;
 		uint64_t blocks = td_header_blocks(128, sectors, IDX, 16384);
@@ -88,7 +141,6 @@ static void test_header_blocks(void)
 
 static void test_max_sectors(void)
 {
-	/* the number of sectors that fit into n header blocks must really fit */
 	uint64_t offset = 128, bs = 16384, n;
 	for(n = 1; n < 200; n++)
 	{
@@ -96,7 +148,6 @@ static void test_max_sectors(void)
 		CHECK(td_header_blocks(offset, max, IDX, bs) <= n, "max sectors fit into the header");
 		CHECK(td_header_blocks(offset, max + 1, IDX, bs) >= n, "one more sector would not be smaller");
 	}
-	/* round trip: growing the sector count never shrinks the header */
 	{
 		uint64_t s, prev = 0;
 		int monotonic = 1;
@@ -112,9 +163,10 @@ static void test_max_sectors(void)
 
 int main(void)
 {
-	test_access_count();
+	test_entry_format();
+	test_access_bits();
+	test_access_counter();
 	test_header_blocks();
 	test_max_sectors();
-	printf("unit tests: %d passed, %d failed\n", passed, failed);
-	return failed ? 1 : 0;
+	return unit_result("test_sector");
 }

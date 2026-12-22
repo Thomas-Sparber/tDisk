@@ -10,10 +10,7 @@
 
 #include <tdisk/config.h>
 
-#pragma GCC system_header
-#include <linux/completion.h>
-#include <linux/freezer.h>
-#include <linux/kthread.h>
+#include "kernel_headers.h"
 
 /**
   * This enum represents the current status of

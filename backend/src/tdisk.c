@@ -21,6 +21,8 @@
 #include <dirent.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <limits.h>
 
 #include <tdisk/interface.h>
 
@@ -61,9 +63,11 @@ inline static void set_device_performance(struct f_device_performance *target, c
 inline static void set_internal_device_info(struct f_internal_device_info *target, const struct internal_device_info *source)
 {
 	target->disk = source->disk;
-	strncpy(target->name, source->name, TDISK_MAX_INTERNAL_DEVICE_NAME);
-	strncpy(target->path, source->path, TDISK_MAX_INTERNAL_DEVICE_NAME);
-	target->type = source->type;
+	strncpy(target->name, source->name, F_TDISK_MAX_INTERNAL_DEVICE_NAME - 1);
+	target->name[F_TDISK_MAX_INTERNAL_DEVICE_NAME - 1] = 0;
+	strncpy(target->path, source->path, F_TDISK_MAX_INTERNAL_DEVICE_NAME - 1);
+	target->path[F_TDISK_MAX_INTERNAL_DEVICE_NAME - 1] = 0;
+	target->type = (source->type == internal_device_type_plugin) ? f_internal_device_type_plugin : f_internal_device_type_file;
 	target->size = source->size;
 	target->bytes_read = source->bytes_read;
 	target->bytes_written = source->bytes_written;
@@ -195,46 +199,66 @@ int tdisk_remove(int device)
 	return ret;
 }
 
+/**
+  * Plugins (ublk block devices) are found by their name in this directory
+ **/
+#define TDISK_PLUGIN_DIR "/run/tdisk/plugins"
+
 int tdisk_add_disk(const char *device, const char *new_disk, int format)
 {
-	int exists;
 	int dev;
 	int ret;
 	int file;
 	struct stat info;
 	struct internal_device_add_parameters parameters;
+	char plugin_path[PATH_MAX];
+	const char *path = new_disk;
 
 	if(!check_td_control())return -ENODEV;
+	if(strlen(new_disk) >= TDISK_MAX_INTERNAL_DEVICE_NAME)return -ENAMETOOLONG;
 
-	exists = (stat(new_disk, &info) == 0);
+	memset(&parameters, 0, sizeof(parameters));
 
-	file = open(new_disk, O_RDWR | O_LARGEFILE /*| O_SYNC | O_DIRECT*/);
-	if(file > 0)
+	//A name which is not a file can be the name of a ublk plugin
+	if(stat(new_disk, &info) != 0 && strchr(new_disk, '/') == NULL)
+	{
+		snprintf(plugin_path, sizeof(plugin_path), "%s/%s", TDISK_PLUGIN_DIR, new_disk);
+		if(stat(plugin_path, &info) == 0)path = plugin_path;
+	}
+
+	file = open(path, O_RDWR | O_LARGEFILE | O_CLOEXEC);
+	if(file >= 0)
 	{
 		parameters.type = internal_device_type_file;
 		parameters.fd = (unsigned int)file;
 	}
 	else
 	{
-		if(exists)return -EACCES;
+		//Existing file which can't be opened
+		if(stat(path, &info) == 0)return -errno;
 
+		//Otherwise it is a netlink plugin
 		parameters.type = internal_device_type_plugin;
 	}
-	strncpy(parameters.name, new_disk, TDISK_MAX_INTERNAL_DEVICE_NAME);	//TODO??
-	strncpy(parameters.path, new_disk, TDISK_MAX_INTERNAL_DEVICE_NAME);
+
+	//The name is the one given by the user (e.g. the plugin name), so the
+	//device can be found again with the same name
+	strncpy(parameters.name, new_disk, TDISK_MAX_INTERNAL_DEVICE_NAME - 1);
+	strncpy(parameters.path, new_disk, TDISK_MAX_INTERNAL_DEVICE_NAME - 1);
 	parameters.format = format;
 
-	dev = open(device, O_RDWR);
+	dev = open(device, O_RDWR | O_CLOEXEC);
 	if(dev < 0)
 	{
-		close(file);
+		if(file >= 0)close(file);
 		return -EACCES;
 	}
 
 	ret = ioctl(dev, TDISK_ADD_DISK, &parameters);
+	if(ret < 0)ret = -errno;
 
 	close(dev);
-	close(file);
+	if(file >= 0)close(file);
 
 	return ret;
 }
@@ -268,7 +292,7 @@ int tdisk_get_max_sectors(const char *device, uint64_t *out)
 
 	struct tdisk_info info;
 	ret = ioctl(dev, TDISK_GET_STATUS, &info);
-	(*out) = info.max_sectors;
+	if(ret == 0)(*out) = info.max_sectors;
 
 	close(dev);
 
@@ -287,7 +311,7 @@ int tdisk_get_size_bytes(const char *device, uint64_t *out)
 
 	struct tdisk_info info;
 	ret = ioctl(dev, TDISK_GET_STATUS, &info);
-	(*out) = info.size_blocks * info.blocksize;
+	if(ret == 0)(*out) = info.size_blocks * info.blocksize;
 
 	close(dev);
 
@@ -306,7 +330,7 @@ int tdisk_get_blocksize(const char *device, uint32_t *out)
 
 	struct tdisk_info info;
 	ret = ioctl(dev, TDISK_GET_STATUS, &info);
-	(*out) = info.blocksize;
+	if(ret == 0)(*out) = info.blocksize;
 
 	close(dev);
 
@@ -326,43 +350,141 @@ int tdisk_get_sector_index(const char *device, uint64_t logical_sector, struct f
 
 	temp.sector = logical_sector;
 	ret = ioctl(dev, TDISK_GET_SECTOR_INDEX, &temp);
-	set_sector_index(out, &temp);
+	if(ret == 0)set_sector_index(out, &temp);
 
 	close(dev);
 
 	return ret;
 }
 
-int tdisk_get_all_sector_indices(const char *device, struct f_sector_info *out, uint64_t size)
+/** Amount of sector indices which are requested at once **/
+#define SECTOR_INDICES_CHUNK 65536
+
+/** Sort key of a sector for access_sorted_index **/
+struct sector_rank
 {
+	uint64_t key;	//higher = earlier
+	uint64_t index;
+};
+
+static int compare_sector_rank(const void *a, const void *b)
+{
+	const struct sector_rank *ra = a;
+	const struct sector_rank *rb = b;
+	if(ra->key != rb->key)return (ra->key > rb->key) ? -1 : 1;
+	return (ra->index > rb->index) - (ra->index < rb->index);
+}
+
+int tdisk_get_all_sector_indices(const char *device, struct f_sector_info **out, uint64_t *size)
+{
+	struct sector_info *chunk;
+	struct f_sector_info *result = NULL;
+	struct sector_rank *ranks;
+	uint64_t max = 0;
+	uint64_t size_blocks = 0;
 	uint64_t i;
+	int attempt;
 	int dev;
-	int ret;
-	struct sector_info *temp = malloc((size_t)(sizeof(struct sector_info) * size));
-	if(!temp)return -ENOMEM;
+	int ret = 0;
 
-	if(!check_td_control())
+	*out = NULL;
+	*size = 0;
+
+	if(!check_td_control())return -ENODEV;
+
+	dev = open(device, O_RDWR | O_CLOEXEC);
+	if(dev < 0)return -EACCES;
+
+	chunk = malloc(sizeof(struct sector_info) * SECTOR_INDICES_CHUNK);
+	if(!chunk)
 	{
-		free(temp);
-		return -ENODEV;
+		close(dev);
+		return -ENOMEM;
 	}
 
-	dev = open(device, O_RDWR);
-	if(dev < 0)
+	//If the index grows while it is read (a device was added), it is read again
+	for(attempt = 0; attempt < 5; ++attempt)
 	{
-		free(temp);
-		return -EACCES;
+		uint64_t start = 0;
+		int changed = 0;
+
+		free(result);
+		result = NULL;
+		max = 0;
+
+		do
+		{
+			struct sector_info_request req;
+			memset(&req, 0, sizeof(req));
+			req.start = start;
+			req.count = SECTOR_INDICES_CHUNK;
+			req.buffer = (uint64_t)(uintptr_t)chunk;
+
+			if(ioctl(dev, TDISK_GET_SECTOR_INDICES, &req) < 0)
+			{
+				ret = -errno;
+				goto out;
+			}
+
+			if(start == 0)
+			{
+				max = req.max_sectors;
+				size_blocks = req.size_blocks;
+				result = malloc(sizeof(struct f_sector_info) * (max ? max : 1));
+				if(!result)
+				{
+					ret = -ENOMEM;
+					goto out;
+				}
+			}
+			else if(req.max_sectors != max)
+			{
+				changed = 1;
+				break;
+			}
+
+			for(i = 0; i < req.count && start + i < max; ++i)
+				set_sector_info(&result[start + i], &chunk[i]);
+
+			start += req.count;
+			if(req.count == 0)break;
+		}
+		while(start < max);
+
+		if(!changed)break;
+	}
+	if(attempt == 5)
+	{
+		ret = -EAGAIN;
+		goto out;
 	}
 
-	ret = ioctl(dev, TDISK_GET_ALL_SECTOR_INDICES, temp);
-	
-	for(i = 0; i < size; ++i)
-		set_sector_info(&out[i], &temp[i]);
+	//access_sorted_index: cache sectors first, then by access count, unmapped sectors last
+	ranks = malloc(sizeof(struct sector_rank) * (max ? max : 1));
+	if(!ranks)
+	{
+		ret = -ENOMEM;
+		goto out;
+	}
+	for(i = 0; i < max; ++i)
+	{
+		ranks[i].index = i;
+		if(result[i].physical_sector.disk == 0)ranks[i].key = 0;
+		else if(result[i].logical_sector >= size_blocks)ranks[i].key = UINT64_MAX;
+		else ranks[i].key = 1 + (uint64_t)result[i].physical_sector.access_count;
+	}
+	qsort(ranks, (size_t)max, sizeof(struct sector_rank), compare_sector_rank);
+	for(i = 0; i < max; ++i)result[ranks[i].index].access_sorted_index = i;
+	free(ranks);
 
-	free(temp);
+	*out = result;
+	*size = max;
+	result = NULL;
 
+ out:
+	free(result);
+	free(chunk);
 	close(dev);
-
 	return ret;
 }
 
@@ -395,7 +517,7 @@ int tdisk_get_internal_devices_count(const char *device, unsigned int *out)
 
 	struct tdisk_info info;
 	ret = ioctl(dev, TDISK_GET_STATUS, &info);
-	(*out) = info.internaldevices;
+	if(ret == 0)(*out) = info.internaldevices;
 
 	close(dev);
 
@@ -415,7 +537,7 @@ int tdisk_get_device_info(const char *device, unsigned int disk, struct f_intern
 
 	temp.disk = (tdisk_index)disk;
 	ret = ioctl(dev, TDISK_GET_DEVICE_INFO, &temp);
-	set_internal_device_info(out, &temp);
+	if(ret == 0)set_internal_device_info(out, &temp);
 
 	close(dev);
 
@@ -435,7 +557,7 @@ int tdisk_get_debug_info(const char *device, uint64_t current_id, struct f_tdisk
 
 	temp.id = current_id;
 	ret = ioctl(dev, TDISK_GET_DEBUG_INFO, &temp);
-	set_tdisk_debug_info(out, &temp);
+	if(ret == 0)set_tdisk_debug_info(out, &temp);
 
 	close(dev);
 

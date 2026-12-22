@@ -8,6 +8,7 @@
 #ifndef TDISK_ADVICE_HPP
 #define TDISK_ADVICE_HPP
 
+#include <cstdint>
 #include <vector>
 
 #include <device.hpp>

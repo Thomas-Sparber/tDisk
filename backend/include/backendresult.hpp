@@ -201,7 +201,7 @@ public:
 			ret = utils::concat(ret, (ret.empty() ? "" : "\n"), "(",BackendResult::getTypeString(p.first),"): ",p.second.message);
 		}
 
-		return std::move(ret);
+		return ret;
 	}
 
 	/**
@@ -217,7 +217,7 @@ public:
 			ret = utils::concat(ret, (ret.empty() ? "" : "\n"), "(",BackendResult::getTypeString(p.first),"): ",p.second.warning);
 		}
 
-		return std::move(ret);
+		return ret;
 	}
 
 	/**
@@ -233,7 +233,7 @@ public:
 			ret = utils::concat(ret, (ret.empty() ? "" : "\n"), "(",BackendResult::getTypeString(p.first),"): ",p.second.error);
 		}
 
-		return std::move(ret);
+		return ret;
 	}
 
 	/**
@@ -316,7 +316,7 @@ public:
 		std::vector<BackendResultType> types;
 		for(const auto &res : individualResults)
 			types.push_back(res.first);
-		return std::move(types);
+		return types;
 	}
 
 	/**

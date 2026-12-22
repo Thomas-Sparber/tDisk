@@ -113,11 +113,16 @@ int tdisk_get_sector_index(const char *device, uint64_t logical_sector, struct f
 	return 0;
 }
 
-int tdisk_get_all_sector_indices(const char *device, struct f_sector_info *out, uint64_t size)
+int tdisk_get_all_sector_indices(const char *device, struct f_sector_info **out_ptr, uint64_t *out_size)
 {
 	UNUSED(device);
-
 	uint64_t i;
+	const uint64_t size = 1024;
+	struct f_sector_info *out = malloc(sizeof(struct f_sector_info) * size);
+
+	*out_ptr = NULL;
+	*out_size = 0;
+	if(!out)return -ENOMEM;
 
 	srand((unsigned)time(NULL));
 	for(i = 0; i < size; ++i)
@@ -130,6 +135,8 @@ int tdisk_get_all_sector_indices(const char *device, struct f_sector_info *out, 
 		out[i].physical_sector.used = (rand() % 100) == 0;
 	}
 
+	*out_ptr = out;
+	*out_size = size;
 	return 0;
 }
 

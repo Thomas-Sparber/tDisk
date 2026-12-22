@@ -35,7 +35,7 @@ static void kthread_flush_work_fn_timeout(struct kthread_work *work)
   * This makes it possible to do some background
   * (secondary) work when there is nothing to do.
  **/
-int kthread_worker_fn_timeout(void *worker_ptr)
+static int kthread_worker_fn_timeout(void *worker_ptr)
 {
 	struct worker_timeout_data *data = worker_ptr;
 	long current_timeout = data->timeout;
@@ -56,9 +56,9 @@ int kthread_worker_fn_timeout(void *worker_ptr)
 
 		if(unlikely(work && work->func))
 		{
-			//Flush operation
+			//Work with its own function, e.g. a flush operation or
+			//a function which needs to run in the worker context
 			__set_current_state(TASK_RUNNING);
-			WARN_ON(work->func != &kthread_flush_work_fn_timeout);
 			work->func(work);
 		}
 		else if(work || current_timeout == 0)

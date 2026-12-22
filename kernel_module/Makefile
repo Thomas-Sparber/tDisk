@@ -24,36 +24,43 @@ ccflags-y := -O3 -I$(shell dirname $(realpath $(lastword $(MAKEFILE_LIST))))/inc
 	-Wsign-compare \
 	-Wsign-conversion \
 	-Wlogical-op \
-	-Waggregate-return
+	-Waggregate-return \
+	$(TD_CONFIG)
 
 tdisk-objs := \
-	src/helpers.o \
 	src/tdisk.o \
 	src/tdisk_control.o \
 	src/tdisk_debug.o \
 	src/tdisk_nl.o \
 	src/worker_timeout.o
 
-all: check_kernel_symbols module
+KDIR ?= /lib/modules/$(shell uname -r)/build
+
+# The module is signed if a key is available. Needed with Secure Boot, see
+# README.md ("Secure Boot"). Other keys can be given with
+# make TD_SIGN_KEY=... TD_SIGN_CERT=...
+TD_SIGN_KEY ?= /var/lib/tdisk-signing/MOK.priv
+TD_SIGN_CERT ?= /var/lib/tdisk-signing/MOK.der
+
+all: module sign
 
 $(shell dirname $(realpath $(lastword $(MAKEFILE_LIST))))/tdisk.mod.o: disable_cflags
 
 disable_cflags:
 	$(eval ccflags-y=)
 
-check_kernel_symbols:
-	@echo "//Auto generated file by Makefile"				 	> src/tdisk_tools_config.h
-	@echo ""													>> src/tdisk_tools_config.h
-	@echo "#ifndef TDISK_TOOLS_CONFIG_H"						>> src/tdisk_tools_config.h
-	@echo "#define TDISK_TOOLS_CONFIG_H"						>> src/tdisk_tools_config.h
-	@echo ""													>> src/tdisk_tools_config.h
-	@grep __div64_32		/proc/kallsyms > /dev/null && echo "#define __div64_32_DEFINED"		>> src/tdisk_tools_config.h || true
-	@echo ""													>> src/tdisk_tools_config.h
-	@echo "#endif //TDISK_TOOLS_CONFIG_H"						>> src/tdisk_tools_config.h
-
 module:
-	@$(MAKE) -C /lib/modules/$(shell uname -r)/build M=$(shell pwd) $(MAKE_OPTS) modules
+	@$(MAKE) -C $(KDIR) M=$(shell pwd) $(MAKE_OPTS) modules
+
+sign: module
+	@if [ -r "$(TD_SIGN_KEY)" ] && [ -r "$(TD_SIGN_CERT)" ]; then \
+		$(KDIR)/scripts/sign-file sha256 "$(TD_SIGN_KEY)" "$(TD_SIGN_CERT)" tdisk.ko && \
+		echo "  SIGN    tdisk.ko ($(TD_SIGN_CERT))"; \
+	else \
+		echo "  NOTE    tdisk.ko is not signed (no key in $(TD_SIGN_KEY)). Loading fails with Secure Boot."; \
+	fi
 
 clean:
-	@$(MAKE) -C /lib/modules/$(shell uname -r)/build M=$(shell pwd) clean
+	@$(MAKE) -C $(KDIR) M=$(shell pwd) clean
 
+.PHONY: all module sign clean disable_cflags

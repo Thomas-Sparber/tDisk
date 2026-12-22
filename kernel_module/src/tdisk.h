@@ -12,26 +12,9 @@
 #include <tdisk/interface.h>
 #include "worker_timeout.h"
 #include "tdisk_debug.h"
+#include "tdisk_optimizer.h"
 
-#pragma GCC system_header
-#include <linux/atomic.h>
-#include <linux/bio.h>
-#include <linux/blk-mq.h>
-#include <linux/blkdev.h>
-#include <linux/cdrom.h>
-#include <linux/compat.h>
-#include <linux/delay.h>
-#include <linux/kthread.h>
-#include <linux/list.h>
-#include <linux/list_sort.h>
-#include <linux/module.h>
-#include <linux/mutex.h>
-#include <linux/pagemap.h>
-#include <linux/sort.h>
-#include <linux/spinlock.h>
-#include <linux/types.h>
-#include <linux/version.h>
-#include <linux/vmalloc.h>
+#include "kernel_headers.h"
 
 /**
   * Describes the header (first bytes) of a physical
@@ -52,38 +35,6 @@ struct __attribute__((packed)) tdisk_header
 }; //end struct tdisk_header
 
 /**
-  * A index represents the physical location of a logical sector
- **/
-struct __attribute__((packed)) sector_index
-{
-	//The physical sector on the disk where the logic sector is stored
-	__u64 sector;
-
-	//This variable stores the access count of the physical sector
-	__u16 access_count;
-
-	//The disk where the logical sector is stored
-	tdisk_index disk;
-}; //end struct sector_index;
-
-/**
-  * A sorted_sector_index represents a physical sector
-  * sorted according to the access_count.
-  * This struct is used for two purposes:
-  *  - total_sorted: represents the physical sector
-  *    sorted by all all physical sectors of th tDisk
-  *  - device_assigned: is used to assign the
-  *    sorted sectors to the sorted devices. This way
-  *    one object can be used for both purposes
- **/
-struct sorted_sector_index
-{
-	struct sector_index *physical_sector;
-	struct list_head total_sorted;
-	struct list_head device_assigned;
-}; //end struct mapped sector index
-
-/**
   * A td_internal_device represents an underlying
   * physical device of a tDisk.
  **/
@@ -94,6 +45,10 @@ struct td_internal_device
 	char path[TDISK_MAX_INTERNAL_DEVICE_NAME];
 	struct file *file;
 	gfp_t old_gfp_mask;
+
+	//The page cache of the device is bypassed (see file_can_direct_io and
+	//the module parameter direct_io)
+	bool direct_io;
 
 	struct device_performance performance;
 
@@ -110,35 +65,6 @@ struct td_internal_device
 	__u64 bytes_read;
 	__u64 bytes_written;
 }; //end struct td_internal_device
-
-/**
-  * This struct represents an internal device but sorted
-  * accorting to its performance
- **/
-struct sorted_internal_device
-{
-	/**
-	  * The blocks which should be - according to performance
-	  * and block access count - stored on the device
-	 **/
-	struct list_head preferred_blocks;
-
-	/**
-	  * The actual device
-	 **/
-	struct td_internal_device *dev;
-
-	/**
-	  * This variable is just internally to count the blocks
-	 **/
-	sector_t available_blocks;
-
-	/**
-	  * Also used internally to count the currently correct blocks
-	 **/
-	sector_t amount_blocks;
-
-}; //end struct sorted_internal_device
 
 /**
   * This struct represents a tDisk. It contains
@@ -163,12 +89,10 @@ struct tdisk {
 	//The internal devices
 	tdisk_index						internal_devices_count;
 	struct td_internal_device		internal_devices[TDISK_MAX_PHYSICAL_DISKS];
-	struct sorted_internal_device	*sorted_devices;
 
 	spinlock_t				tdisk_lock;
 	struct mutex			ctl_mutex;
 
-	bool					optimizing;
 	bool					modifying;
 
 	struct worker_timeout_data	worker_timeout;
@@ -183,10 +107,21 @@ struct tdisk {
 	unsigned int header_size;		//Size in sectors of the index where the header and sectors are stored. Located at the beginning of the disk
 	struct sector_index *indices;	//The indices need to be stored in memory
 
-	struct list_head sorted_sectors_head;
-	struct sorted_sector_index *sorted_sectors;	//The sectors sorted according to their access count;
+	//Sector optimizer (see tdisk_optimizer.h). opt_dirty is set whenever
+	//the access counts changed, so a new optimizer round is needed
+	struct td_opt_state *opt;
+	struct td_opt_device *opt_dev;
+	unsigned int opt_dev_count;
+	bool opt_dirty;
 
-	int access_count_resort;		//Keeps track if the access_count was updated during a file request and needs to be resorted
+	//Where the initial optimization continues searching for free sectors
+	sector_t initial_opt_hint;
+
+	//Set when the tDisk is being removed. No new opens are allowed then
+	bool deleting;
+
+	//Amount of asynchronous requests which are currently in flight
+	atomic_t async_inflight;
 
 	struct debug_struct debug;	//Used to save debugging info
 

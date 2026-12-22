@@ -8,6 +8,7 @@
 #ifndef DEVICE_HPP
 #define DEVICE_HPP
 
+#include <cstdint>
 #include <string>
 #include <vector>
 

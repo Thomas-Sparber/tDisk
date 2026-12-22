@@ -1,6 +1,7 @@
 #ifndef FILEMETADATA_HPP
 #define FILEMETADATA_HPP
 
+#include <cstdint>
 #include <json/json.h>
 #include <ostream>
 #include <string>

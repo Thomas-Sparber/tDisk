@@ -16,14 +16,12 @@ using std::vector;
 
 using namespace td;
 
-const string consumerKey("XXXXXXXXXX");
-const string consumerSecret("XXXXXXXXXXXXXXXX");
 
 const string oauth_url("https://api.dropboxapi.com/1/oauth/request_token");
 const string authorize_url("https://www.dropbox.com/1/oauth/authorize");
 const string access_token_url("https://api.dropboxapi.com/1/oauth/access_token");
 
-Dropbox::Dropbox(const std::string &str_accessToken) :
+Dropbox::Dropbox(const std::string &consumerKey, const std::string &consumerSecret, const std::string &str_accessToken) :
 	consumer(consumerKey, consumerSecret),
 	token("", ""),
 	oauth(nullptr),
@@ -49,6 +47,9 @@ Dropbox::Dropbox(const std::string &str_accessToken) :
 
 		token = OAuth::Token::extract(accessToken);
 		oauth = OAuth::Client(&consumer, &token);
+
+		cout<<"Put this line into the configuration file to skip the authorization next time:"<<endl;
+		cout<<"access_token = "<<accessToken<<endl;
 	}
 	else
 	{
@@ -143,7 +144,7 @@ AccountInfo Dropbox::getAccountInfo() const
 			throw DropboxException("Invalid json object for retrieving account info");
 
 		AccountInfo info(root);
-		return std::move(info);
+		return info;
 	} catch(const DropboxException &e) {
 		throw DropboxException("Unable to get account info: ", e.what);
 	}
@@ -170,7 +171,7 @@ FileMetadata Dropbox::uploadFile(const string &path, const string &content)
 
 		try {
 			FileMetadata file(root);
-			return std::move(file);
+			return file;
 		} catch(const DropboxException &e) {
 			throw DropboxException("File ", path, " uploaded successfully but unable to decode metadata: ", e.what);
 		}
@@ -199,7 +200,7 @@ FileMetadata Dropbox::uploadFile(const string &path, const string &content, long
 
 		try {
 			FileMetadata file(root);
-			return std::move(file);
+			return file;
 		} catch(const DropboxException &e) {
 			throw DropboxException("File ", path, " uploaded successfully but unable to decode metadata: ", e.what);
 		}
@@ -222,7 +223,7 @@ FileMetadata Dropbox::getMetadata(const std::string &path, bool list, bool media
 			throw DropboxException("Invalid json object for a file metadata");
 
 		FileMetadata file(root);
-		return std::move(file);
+		return file;
 	} catch(const DropboxException &e) {
 		throw DropboxException("Unable to get file metadata of file ", path, ": ", e.what);
 	}

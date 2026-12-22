@@ -1,6 +1,7 @@
 #ifndef LINKMETADATA_HPP
 #define LINKMETADATA_HPP
 
+#include <cstdint>
 #include <json/json.h>
 #include <ostream>
 #include <string>

@@ -35,7 +35,8 @@ struct HistoryElement
 
 	unsigned long long pos;
 	std::vector<char> data;
-	unsigned int accessCount;
+	//Not part of the ordering, so it can be changed in a set
+	mutable unsigned int accessCount;
 
 }; //end struct HistoryElement
 
@@ -87,9 +88,9 @@ public:
 		if(it != history.cend())
 		{
 			memcpy(out, &it->data[std::size_t(pos-it->pos)], length);
+			it->accessCount++;
 			return true;
 		}
-
 		return false;
 	}
 
@@ -114,12 +115,21 @@ public:
 		while(amount > 0 && !history.empty())
 		{
 			auto smallest = history.begin();
-
 			for(auto it = history.begin(); it != history.end(); ++it)
 				if(it->accessCount < smallest->accessCount)smallest = it;
-
 			history.erase(smallest);
+			amount--;
 		}
+	}
+
+	/**
+	  * Removes all history data of the given range
+	 **/
+	void invalidate(unsigned long long pos, std::size_t length)
+	{
+		auto it = history.end();
+		while((it=findIntersecting(pos, length)) != history.end())
+			history.erase(it);
 	}
 
 private:

@@ -1,0 +1,27 @@
+# Configuration of the tDisk dropbox plugin.
+# Copy to /etc/tdisk/dropbox.conf and make it readable for root only:
+#     sudo install -m 600 dropbox.conf.example /etc/tdisk/dropbox.conf
+# The plugin refuses to start if the file is accessible by other users.
+
+# Key and secret of your Dropbox app (required)
+consumer_key = 
+consumer_secret = 
+
+# OAuth token of the account. If it is empty, the plugin asks for an
+# authorization on the first start and prints the token to put here.
+access_token = 
+
+# Folder in the Dropbox where the data is stored
+path = tdisk
+
+# Size of the plugin device in bytes (required), e.g. 1 TiB
+size = 1099511627776
+
+# Size of one file in the Dropbox in bytes
+blocksize = 163840
+
+# Name of the plugin, used for "tdisk add_disk" (default: dropbox_<user>_<path>)
+#name = dropbox
+
+# Amount of blocks which are cached in memory
+history = 10

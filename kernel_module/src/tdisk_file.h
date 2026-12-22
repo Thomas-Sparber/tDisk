@@ -13,13 +13,7 @@
 
 #ifdef USE_FILES
 
-#pragma GCC system_header
-#include <linux/aio.h>
-#include <linux/falloc.h>
-#include <linux/fs.h>
-#include <linux/file.h>
-#include <linux/uio.h>
-#include <linux/version.h>
+#include "kernel_headers.h"
 
 /**
   * Since kernel 6.0 the direction of an iov_iter is described
@@ -37,16 +31,6 @@
 #endif
 
 /**
-  * Returns whether the given file is a tDisk
- **/
-static inline int file_is_tdisk(struct file *file, int MAJOR_NUMBER)
-{
-	struct inode *i = file->f_mapping->host;
-
-	return i && S_ISBLK(i->i_mode) && MAJOR(i->i_rdev) == MAJOR_NUMBER;
-}
-
-/**
   * Returns the size of a file 
  **/
 inline static loff_t file_get_size(struct file *file)
@@ -60,7 +44,7 @@ inline static loff_t file_get_size(struct file *file)
 inline static int file_alloc(struct file *file, loff_t pos, unsigned int length)
 {
 	//We use punch hole to reclaim the free space used by the image a.k.a. discard.
-	int ret = 0;
+	long ret;
 	int mode = FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE;
 
 	if((!file->f_op->fallocate))
@@ -71,7 +55,7 @@ inline static int file_alloc(struct file *file, loff_t pos, unsigned int length)
 	if(unlikely(ret && ret != -EINVAL && ret != -EOPNOTSUPP))
 		ret = -EIO;
 
-	return ret;
+	return (int)ret;
 }
 
 /**
@@ -83,165 +67,182 @@ inline static int file_flush(struct file *file)
 }
 
 /**
+  * Returns whether direct I/O can be used for the given file. This is only
+  * done for block devices: tDisk requests are always 512 byte aligned, which
+  * fulfils their requirements. (For regular files the requirements depend
+  * on the filesystem.)
+ **/
+inline static bool file_can_direct_io(struct file *file)
+{
+	return S_ISBLK(file_inode(file)->i_mode) && (file->f_mode & FMODE_CAN_ODIRECT);
+}
+
+/**
+  * Reads or writes the given bio_vec from/to the file at the given position.
+  * With direct, the page cache of the file is bypassed (O_DIRECT). If the
+  * request doesn't fulfil the alignment requirements of direct I/O (e.g. the
+  * small index updates), buffered I/O is used. Returns the amount of bytes
+  * or a negative error code. pos is advanced.
+ **/
+inline static int file_rw_bio_vec(struct file *file, struct bio_vec *bvec, loff_t *pos, bool write, bool direct)
+{
+	ssize_t ret;
+	struct iov_iter i;
+
+	if(direct)
+	{
+		struct kiocb kiocb;
+
+		iov_iter_bvec(&i, write ? TD_ITER_SOURCE : TD_ITER_DEST, bvec, 1, bvec->bv_len);
+		init_sync_kiocb(&kiocb, file);
+		kiocb.ki_pos = *pos;
+		kiocb.ki_flags |= IOCB_DIRECT;
+
+		ret = write ? file->f_op->write_iter(&kiocb, &i) : file->f_op->read_iter(&kiocb, &i);
+
+		if(ret != -EINVAL)
+		{
+			if(ret > 0)*pos += ret;
+			return (int)ret;
+		}
+
+		//Not aligned: using buffered I/O
+	}
+
+	iov_iter_bvec(&i, write ? TD_ITER_SOURCE : TD_ITER_DEST, bvec, 1, bvec->bv_len);
+
+	if(write)
+	{
+		file_start_write(file);
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
+		ret = vfs_iter_write(file, &i, pos);
+#else
+		ret = vfs_iter_write(file, &i, pos, 0);
+#endif
+		file_end_write(file);
+	}
+	else
+	{
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
+		ret = vfs_iter_read(file, &i, pos);
+#else
+		ret = vfs_iter_read(file, &i, pos, 0);
+#endif
+	}
+
+	return (int)ret;
+}
+
+/**
   * This function writes the given bio_vec to
   * file at the given position.
  **/
-inline static int file_write_bio_vec(struct file *file, struct bio_vec *bvec, loff_t *pos)
+inline static int file_write_bio_vec(struct file *file, struct bio_vec *bvec, loff_t *pos, bool direct)
 {
-	int ret;
-	struct iov_iter i;
-
-	iov_iter_bvec(&i, TD_ITER_SOURCE, bvec, 1, bvec->bv_len);
-
-	file_start_write(file);
-	
-#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
-	ret = vfs_iter_write(file, &i, pos);
-#else
-        ret = vfs_iter_write(file, &i, pos, 0);
-#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
-
-	file_end_write(file);
-
-	return ret;
-}
-
-/**
-  * This function writes the given page to
-  * file at the given position.
- **/
-inline static int file_write_page(struct file *file, struct page *p, loff_t *pos, unsigned int length)
-{
-	struct bio_vec bvec = {
-		.bv_page = p,
-		.bv_len = length,
-		.bv_offset = 0
-	};
-
-	return file_write_bio_vec(file, &bvec, pos);
-}
-
-/**
-  * This function writes the given bytes to
-  * file at the given position.
- **/
-inline static int file_write_data(struct file *file, void *data, loff_t pos, unsigned int length)
-{
-	int len;
-	int ret = 0;
-	struct page *p = alloc_page(GFP_KERNEL);
-
-	do
-	{
-		len = (length > PAGE_SIZE) ? PAGE_SIZE : length;
-
-		memcpy(page_address(p), data, len);
-		len = file_write_page(file, p, &pos, len);
-
-		if(unlikely(len < 0))
-		{
-			ret = len;
-			break;
-		}
-
-		if(unlikely(len == 0))
-		{
-			ret = length;
-			break;
-		}
-
-		data += len;
-		length -= len;
-	}
-	while(length);
-
-	__free_page(p);
-	return ret;
+	return file_rw_bio_vec(file, bvec, pos, true, direct);
 }
 
 /**
   * This function reads the given bio_vec from
   * file at the given position.
  **/
-inline static int file_read_bio_vec(struct file *file, struct bio_vec *bvec, loff_t *pos)
+inline static int file_read_bio_vec(struct file *file, struct bio_vec *bvec, loff_t *pos, bool direct)
 {
-	int ret;
-	struct iov_iter i;
+	return file_rw_bio_vec(file, bvec, pos, false, direct);
+}
 
-	iov_iter_bvec(&i, TD_ITER_DEST, bvec, 1, bvec->bv_len);
-	
-#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
-	ret = vfs_iter_read(file, &i, pos);
-#else
-        ret = vfs_iter_read(file, &i, pos, 0);
-#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,12,14)
+/**
+  * Reads or writes the given buffer (which can be vmalloc memory)
+  * from/to the file at the given position. The data is copied through a
+  * page, so the buffer doesn't need any alignment.
+  * Returns 0 on success or a negative error code.
+ **/
+inline static int file_rw_data(struct file *file, void *data, loff_t pos, unsigned int length, bool write, bool direct)
+{
+	int ret = 0;
+	struct page *p = alloc_page(GFP_NOIO);
 
+	if(!p)return -ENOMEM;
+
+	while(length)
+	{
+		unsigned int len = (length > PAGE_SIZE) ? (unsigned int)PAGE_SIZE : length;
+		struct bio_vec bvec = {
+			.bv_page = p,
+			.bv_len = len,
+			.bv_offset = 0
+		};
+		int done;
+
+		if(write)memcpy(page_address(p), data, len);
+
+		done = file_rw_bio_vec(file, &bvec, &pos, write, direct);
+		if(unlikely(done < 0))
+		{
+			ret = done;
+			break;
+		}
+
+		//End of file
+		if(unlikely(done == 0))
+		{
+			ret = -EIO;
+			break;
+		}
+
+		if(!write)memcpy(data, page_address(p), (size_t)done);
+
+		data += done;
+		length -= (unsigned int)done;
+	}
+
+	__free_page(p);
 	return ret;
 }
 
 /**
-  * This function reads the given page from
+  * This function writes the given bytes to
   * file at the given position.
  **/
-inline static int file_read_page(struct file *file, struct page *p, loff_t *pos, unsigned int length)
+inline static int file_write_data(struct file *file, void *data, loff_t pos, unsigned int length, bool direct)
 {
-	struct bio_vec bvec = {
-		.bv_page = p,
-		.bv_len = length,
-		.bv_offset = 0
-	};
-
-	return file_read_bio_vec(file, &bvec, pos);
+	return file_rw_data(file, data, pos, length, true, direct);
 }
 
 /**
   * This function reads the given bytes from
   * file at the given position.
  **/
-inline static int file_read_data(struct file *file, void *data, loff_t pos, unsigned int length)
+inline static int file_read_data(struct file *file, void *data, loff_t pos, unsigned int length, bool direct)
 {
-	int len;
-	int ret = 0;
-	struct page *p = alloc_page(GFP_KERNEL);
-	do
-	{
-		len = (length > PAGE_SIZE) ? PAGE_SIZE : length;
-		len = file_read_page(file, p, &pos, len);
-
-		if(unlikely(len < 0))
-		{
-			ret = len;
-			break;
-		}
-
-		memcpy(data, page_address(p), len);
-
-		if(unlikely(len == 0))
-		{
-			ret = length;
-			break;
-		}
-
-		data += len;
-		length -= len;
-	}
-	while(length);
-
-	__free_page(p);
-	return ret;
+	return file_rw_data(file, data, pos, length, false, direct);
 }
 
 /*************************** AIO *******************************/
 
 #ifdef ASYNC_OPERATIONS
 
+/**
+  * Data of an asynchronous file operation. It lives until the
+  * operation is finished.
+ **/
 struct aio_data
 {
 	struct kiocb iocb;
+
+	//The iterator references the bio_vec until the I/O is finished
+	struct bio_vec bvec;
+	struct iov_iter iter;
+
+	bool write;
 	void *private_data;
 	void (*callback)(void*,long);
 }; //end struct aio_data
 
+/**
+  * Collects the results of multiple asynchronous operations
+  * (e.g. all segments of a request)
+ **/
 struct multi_aio_data
 {
 	atomic_t ret;
@@ -249,24 +250,48 @@ struct multi_aio_data
 	long length;
 	void *private_data;
 	void (*callback)(void*,long);
-}; //end struct aio_data
+}; //end struct multi_aio_data
 
-inline static void file_aio_complete(struct kiocb *iocb, long ret, long ret2)
+/**
+  * Called when an asynchronous file operation finished. This can happen
+  * in interrupt context.
+ **/
+inline static void file_aio_complete(struct kiocb *iocb, long ret)
 {
-	printk(KERN_DEBUG "tDisk: AIO completed, ret: %ld\n", ret);
 	struct aio_data *data = container_of(iocb, struct aio_data, iocb);
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,6,0)
+	if(data->write)kiocb_end_write(iocb);
+#endif
+
+	if(ret >= 0 && (size_t)ret < data->bvec.bv_len)
+	{
+		if(data->write)ret = -EIO;
+		else
+		{
+			//Short read (end of file): the rest is zero
+			zero_user(data->bvec.bv_page, data->bvec.bv_offset + (unsigned int)ret, data->bvec.bv_len - (unsigned int)ret);
+			ret = data->bvec.bv_len;
+		}
+	}
+
+	if(ret > 0 && !data->write)flush_dcache_page(data->bvec.bv_page);
 
 	if(data->callback)data->callback(data->private_data, ret);
 	kfree(data);
 }
 
+/**
+  * Callback for one of multiple operations. When the last one finished,
+  * the callback of the multi_aio_data is called with the total length
+  * or -EIO if any of them failed.
+ **/
 inline static void file_multi_aio_complete(void *private_data, long ret)
 {
 	struct multi_aio_data *data = private_data;
 
 	if(ret < 0)atomic_inc(&data->ret);
 
-	printk(KERN_DEBUG "tDisk: Multi AIO completed, ret: %ld, %d missing\n", ret, atomic_read(&data->remaining)-1);
 	if(atomic_dec_and_test(&data->remaining))
 	{
 		if(unlikely(atomic_read(&data->ret) != 0))data->length = -EIO;
@@ -278,14 +303,14 @@ inline static void file_multi_aio_complete(void *private_data, long ret)
 }
 
 /**
-  * This function writes the given bio_vec asyncronously to
-  * file at the given position.
+  * Reads or writes the given bio_vec asyncronously from/to the file at
+  * the given position. The callback is called with the amount of bytes
+  * or a negative error code when the operation is finished.
  **/
-inline static int file_write_bio_vec_async(struct file *file, struct bio_vec *bvec, loff_t pos, void *private_data, void (*callback)(void*,long))
+inline static void file_rw_bio_vec_async(struct file *file, struct bio_vec *bvec, loff_t pos, bool write, bool direct, void *private_data, void (*callback)(void*,long))
 {
-	int ret;
-	struct iov_iter iter;
-	struct aio_data *data = kmalloc(sizeof(struct aio_data), GFP_KERNEL);
+	ssize_t ret;
+	struct aio_data *data = kmalloc(sizeof(struct aio_data), GFP_NOIO);
 
 	if(!data)
 	{
@@ -293,158 +318,63 @@ inline static int file_write_bio_vec_async(struct file *file, struct bio_vec *bv
 		return;
 	}
 
-	iov_iter_bvec(&iter, TD_ITER_SOURCE, bvec, 1, bvec->bv_len);
-
-	data->iocb.ki_pos = pos;
-	data->iocb.ki_filp = file;
-	data->iocb.ki_complete = file_aio_complete;
-	//data->iocb.ki_flags = IOCB_DIRECT;
-
+	data->bvec = *bvec;
+	data->write = write;
 	data->private_data = private_data;
 	data->callback = callback;
 
-	printk(KERN_DEBUG "tDisk: Sending async write file request\n");
-	ret = file->f_op->write_iter(&data->iocb, &iter);
-	printk(KERN_DEBUG "tDisk: Done Sending async write file request: %d\n", ret);
+ retry:
+	iov_iter_bvec(&data->iter, write ? TD_ITER_SOURCE : TD_ITER_DEST, &data->bvec, 1, data->bvec.bv_len);
 
-	if(ret != -EIOCBQUEUED)
-	{
-		if(callback)callback(private_data, ret);
-	}
-}
-
-/**
-  * This function writes the given page asyncronously to
-  * file at the given position.
- **/
-inline static void file_write_page_async(struct file *file, struct page *p, loff_t pos, unsigned int length, void *private_data, void (*callback)(void*,long))
-{
-	struct bio_vec bvec = {
-		.bv_page = p,
-		.bv_len = length,
-		.bv_offset = 0
-	};
-
-	file_write_bio_vec_async(file, &bvec, pos, private_data, callback);
-}
-
-/**
-  * This function writes the given bytes asyncronously to
-  * file at the given position.
- **/
-inline static void file_write_data_async(struct file *file, void *data, loff_t pos, unsigned int length, void *private_data, void (*callback)(void*,long))
-{
-	int len;
-	struct page *p = alloc_page(GFP_KERNEL);
-	struct multi_aio_data *multi_data = kmalloc(sizeof(struct multi_aio_data), GFP_KERNEL);
-
-	atomic_set(&multi_data->ret, 0);
-	atomic_set(&multi_data->remaining, 1);
-	multi_data->length = length;
-	multi_data->private_data = private_data;
-	multi_data->callback = callback;
-
-	do
-	{
-		len = (length > PAGE_SIZE) ? PAGE_SIZE : length;
-
-		memcpy(page_address(p), data, len);
-		atomic_inc(&multi_data->remaining);
-		file_write_page_async(file, p, pos, len, multi_data, &file_multi_aio_complete);
-
-		data += len;
-		length -= len;
-	}
-	while(length);
-
-	__free_page(p);
-
-	file_multi_aio_complete(multi_data, 0);
-}
-
-/**
-  * This function reads the given bio_vec asyncronously to
-  * file at the given position.
- **/
-inline static int file_read_bio_vec_async(struct file *file, struct bio_vec *bvec, loff_t pos, void *private_data, void (*callback)(void*,long))
-{
-	int ret;
-	struct iov_iter iter;
-	struct aio_data *data = kmalloc(sizeof(struct aio_data), GFP_KERNEL);
-
-	if(!data)
-	{
-		if(callback)callback(private_data, -ENOMEM);
-		return;
-	}
-
-	iov_iter_bvec(&iter, TD_ITER_DEST, bvec, 1, bvec->bv_len);
-
+	init_sync_kiocb(&data->iocb, file);
 	data->iocb.ki_pos = pos;
-	data->iocb.ki_filp = file;
 	data->iocb.ki_complete = file_aio_complete;
-	//data->iocb.ki_flags = IOCB_DIRECT;
+	if(direct)data->iocb.ki_flags |= IOCB_DIRECT;
 
-	data->private_data = private_data;
-	data->callback = callback;
-
-	printk(KERN_DEBUG "tDisk: Sending async read file request\n");
-	ret = file->f_op->read_iter(&data->iocb, &iter);
-	printk(KERN_DEBUG "tDisk: Done Sending async read file request: %d\n", ret);
-
-	if(ret != -EIOCBQUEUED)
+	if(write)
 	{
-		if(callback)callback(private_data, ret);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,6,0)
+		kiocb_start_write(&data->iocb);
+		ret = file->f_op->write_iter(&data->iocb, &data->iter);
+#else
+		file_start_write(file);
+		ret = file->f_op->write_iter(&data->iocb, &data->iter);
+		file_end_write(file);
+#endif
 	}
+	else ret = file->f_op->read_iter(&data->iocb, &data->iter);
+
+	//Completion is called later
+	if(ret == -EIOCBQUEUED)return;
+
+	//Direct I/O isn't possible for this request: using buffered I/O
+	if(ret == -EINVAL && direct)
+	{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,6,0)
+		if(write)kiocb_end_write(&data->iocb);
+#endif
+		direct = false;
+		goto retry;
+	}
+
+	//The operation finished synchronously
+	file_aio_complete(&data->iocb, (long)ret);
 }
 
 /**
-  * This function reads the given page asyncronously to
-  * file at the given position.
+  * Writes the given bio_vec asyncronously to the file
  **/
-inline static void file_read_page_async(struct file *file, struct page *p, loff_t pos, unsigned int length, void *private_data, void (*callback)(void*,long))
+inline static void file_write_bio_vec_async(struct file *file, struct bio_vec *bvec, loff_t pos, bool direct, void *private_data, void (*callback)(void*,long))
 {
-	struct bio_vec bvec = {
-		.bv_page = p,
-		.bv_len = length,
-		.bv_offset = 0
-	};
-
-	file_read_bio_vec_async(file, &bvec, pos, private_data, callback);
+	file_rw_bio_vec_async(file, bvec, pos, true, direct, private_data, callback);
 }
 
 /**
-  * This function reads the given bytes asyncronously to
-  * file at the given position.
+  * Reads the given bio_vec asyncronously from the file
  **/
-inline static void file_read_data_async(struct file *file, void *data, loff_t pos, unsigned int length, void *private_data, void (*callback)(void*,long))
+inline static void file_read_bio_vec_async(struct file *file, struct bio_vec *bvec, loff_t pos, bool direct, void *private_data, void (*callback)(void*,long))
 {
-	int len;
-	struct page *p = alloc_page(GFP_KERNEL);
-	struct multi_aio_data *multi_data = kmalloc(sizeof(struct multi_aio_data), GFP_KERNEL);
-
-	atomic_set(&multi_data->ret, 0);
-	atomic_set(&multi_data->remaining, 1);
-	multi_data->length = length;
-	multi_data->private_data = private_data;
-	multi_data->callback = callback;
-
-	do
-	{
-		len = (length > PAGE_SIZE) ? PAGE_SIZE : length;
-
-		memcpy(page_address(p), data, len);
-		atomic_inc(&multi_data->remaining);
-		file_read_page_async(file, p, pos, len, multi_data, &file_multi_aio_complete);
-
-		data += len;
-		length -= len;
-	}
-	while(length);
-
-	__free_page(p);
-
-	file_multi_aio_complete(multi_data, 0);
+	file_rw_bio_vec_async(file, bvec, pos, false, direct, private_data, callback);
 }
 
 #endif //ASYNC_OPERATIONS

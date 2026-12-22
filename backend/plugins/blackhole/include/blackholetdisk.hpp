@@ -1,6 +1,7 @@
 #ifndef BLACKHOLETDISK_HPP
 #define BLACKHOLETDISK_HPP
 
+#include <cstring>
 #include <iostream>
 
 #include <plugin.hpp>
@@ -17,8 +18,9 @@ public:
 		size(llu_size)
 	{}
 
-	virtual bool read(unsigned long long /*offset*/, char */*data*/, std::size_t /*length*/) const
+	virtual bool read(unsigned long long /*offset*/, char *data, std::size_t length) const
 	{
+		memset(data, 0, length);
 		return true;
 	}
 
@@ -29,7 +31,6 @@ public:
 
 	virtual unsigned long long getSize() const
 	{
-		std::cout<<"Size request: "<<size<<std::endl;
 		return size;
 	}
 

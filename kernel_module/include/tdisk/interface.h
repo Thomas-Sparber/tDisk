@@ -14,8 +14,8 @@
 #include <linux/types.h>
 
 #define DRIVER_NAME "tDisk"
-#define DRIVER_MAJOR_VERSION 1
-#define DRIVER_MINOR_VERSION 1
+#define DRIVER_MAJOR_VERSION 2
+#define DRIVER_MINOR_VERSION 0
 
 #define TO_XSTRING(s) TO_STRING(s)
 #define TO_STRING(s) #s
@@ -152,8 +152,31 @@ struct sector_info
 {
 	struct physical_sector_index physical_sector;
 	__u64 logical_sector;
-	__u64 access_sorted_index;
+	__u64 access_sorted_index;	//Not set by the kernel, see TDISK_GET_SECTOR_INDICES
 }; //end struct sector_info
+
+/**
+  * Request for TDISK_GET_SECTOR_INDICES: returns the sector indices of the
+  * logical sectors [start, start + count) in the array at buffer.
+ **/
+struct sector_info_request
+{
+	/** In: first logical sector **/
+	__u64 start;
+
+	/** In: capacity of buffer (entries). Out: amount of entries written **/
+	__u64 count;
+
+	/** In: pointer to an array of struct sector_info **/
+	__u64 buffer;
+
+	/** Out: current amount of logical sectors (max_sectors) **/
+	__u64 max_sectors;
+
+	/** Out: current amount of visible logical sectors (size_blocks).
+	  * Logical sectors >= size_blocks are cache sectors **/
+	__u64 size_blocks;
+}; //end struct sector_info_request
 
 /**
   * Thsi struct is used to transfer tDisk information
@@ -208,10 +231,13 @@ struct tdisk_debug_info
 #define TDISK_GET_STATUS				0x4C01
 #define TDISK_GET_DEVICE_INFO			0x4C02
 #define TDISK_GET_SECTOR_INDEX			0x4C03
-#define TDISK_GET_ALL_SECTOR_INDICES	0x4C04
+//0x4C04 was TDISK_GET_ALL_SECTOR_INDICES. It had no size argument, so the
+//kernel could write beyond the buffer of user space if the index grew in the
+//meantime. Replaced by TDISK_GET_SECTOR_INDICES.
 #define TDISK_CLEAR_ACCESS_COUNT		0x4C05
 #define TDISK_GET_DEBUG_INFO			0x4C06
 #define TDISK_REMOVE_DISK				0x4C07
+#define TDISK_GET_SECTOR_INDICES		0x4C08
 
 // /dev/td-control interface
 #define TDISK_CTL_ADD			0x4C80

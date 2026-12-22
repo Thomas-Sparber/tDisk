@@ -8,6 +8,7 @@
 #ifndef TDISK_HPP
 #define TDISK_HPP
 
+#include <cstdint>
 #include <algorithm>
 #include <errno.h>
 #include <string>
@@ -303,7 +304,7 @@ public:
 		for(unsigned int device = 1; device <= getInternalDevicesCount(); ++device)
 			ret.push_back(getDeviceInfo(device));
 
-		return std::move(ret);
+		return ret;
 	}
 
 	/**

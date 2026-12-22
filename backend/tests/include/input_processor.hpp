@@ -1,6 +1,7 @@
 #ifndef INPUT_PROCESSOR_HPP
 #define INPUT_PROCESSOR_HPP
 
+#include <cstdint>
 #include <iostream>
 #include <sstream>
 #include <string>

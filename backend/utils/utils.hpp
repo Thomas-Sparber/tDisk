@@ -304,7 +304,7 @@ namespace td
 			}
 			result += str.substr(last);
 
-			return std::move(result);
+			return result;
 		}
 
 		/**

@@ -7,7 +7,7 @@ inline std::vector<std::string> getTDisks()
 {
 	std::vector<std::string> disks;
 	td::tDisk::getTDisks(disks);
-	return std::move(disks);
+	return disks;
 }
 
 #endif //TEST_UTILS_HPP

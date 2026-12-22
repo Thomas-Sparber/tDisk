@@ -1,39 +1,55 @@
+/**
+  *
+  * tDisk dropbox plugin
+  * Stores the data of a tDisk device in a Dropbox account.
+  *
+  * Usage: dropbox [configuration file]
+  * The default configuration file is /etc/tdisk/dropbox.conf, see
+  * dropboxconfig.hpp and dropbox.conf.example for the format.
+  *
+ **/
+
 #include <iostream>
 #include <string>
 
 #include <curldefinitions.hpp>
-#include <dropboxtdisk.hpp>
+#include <dropboxconfig.hpp>
 #include <dropboxexception.hpp>
+#include <dropboxtdisk.hpp>
+#include <pluginexception.hpp>
 
 using std::cerr;
-using std::cout;
 using std::endl;
 using std::string;
-using std::vector;
 
 using namespace td;
 
 int main(int argc, char *args[])
 {
-	void initCurl();
+	if(argc > 2 || (argc == 2 && (string(args[1]) == "-h" || string(args[1]) == "--help")))
+	{
+		cerr<<"Usage: "<<args[0]<<" [configuration file (default "<<DropboxConfig::defaultFile<<")]"<<endl;
+		return 1;
+	}
 
-	try{
-		DropboxTDisk api("oauth_token_secret=d7z7oc0i6ueomsi&oauth_token=yhqzektts3cithe6&uid=24443477", "tdisk1/", 163840, /*3ULL*1024*1024*1024*/1149280325320400);
-		//api.reserveSpace();
+	const string configFile = (argc == 2) ? args[1] : DropboxConfig::defaultFile;
+	int ret = 0;
+
+	initCurl();
+
+	try {
+		const DropboxConfig config = DropboxConfig::load(configFile);
+		DropboxTDisk api(config);
 		api.registerInKernel();
 		api.listen();
-		//api.isEnoughSpaceAvailable();
-		//vector<char> buffer(32768-152, 'a');
-		//api.write(152, &buffer[0], buffer.size());
-		//buffer = vector<char>(50, 'b');
-		//api.write(4234596, &buffer[0], buffer.size());
-		//buffer = vector<char>(60);
-		//api.read(4234566, &buffer[0], buffer.size());
-		//api.listen();
 	} catch(const DropboxException &e) {
 		cerr<<"Error: "<<e.what<<endl;
+		ret = 1;
+	} catch(const PluginException &e) {
+		cerr<<"Error: "<<e.what<<endl;
+		ret = 1;
 	}
 
 	cleanupCurl();
-	return 0;
+	return ret;
 }

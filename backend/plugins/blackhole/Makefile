@@ -2,7 +2,7 @@ CC=gcc
 CXX=g++
 CFLAGS=-c -O3 -Wall -Wextra  -I./include -I../../utils -I../base/include -isystem../../libs/liboauthcpp/include/ -isystem../../libs/jsoncpp/include -Wdouble-promotion -Wuninitialized -fipa-pure-const -Wtrampolines -Wfloat-equal  -Wunsafe-loop-optimizations -Wcast-qual -Wcast-align -Wconversion -Wlogical-op -Wredundant-decls -Wshadow -Wint-to-pointer-cast
 CPPFLAGS=-std=c++11 -Weffc++
-LDFLAGS=-Wl,-rpath '-Wl,$$ORIGIN' -L. -lplugin-base -lnl-3 -lnl-genl-3 -lpthread
+LDFLAGS=-Wl,-rpath '-Wl,$$ORIGIN' -L. -lplugin-base -lnl-3 -lnl-genl-3 -luring -lpthread
 SOURCES=
 
 CPP_SOURCES= \

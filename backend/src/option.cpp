@@ -5,6 +5,7 @@
   *
  **/
 
+#include <cstdint>
 #include <backendexception.hpp>
 #include <convert.hpp>
 #include <option.hpp>

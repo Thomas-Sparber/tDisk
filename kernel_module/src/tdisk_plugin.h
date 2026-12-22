@@ -99,8 +99,13 @@ inline static void plugin_aio_complete(void *private_data, long ret)
  **/
 inline static void plugin_write_data_async(const char *plugin, void *data, loff_t pos, unsigned int length, void *private_data, void (*callback)(void*,long))
 {
-	struct aio_plugin_data *aio_data = kmalloc(sizeof(struct aio_plugin_data), GFP_KERNEL);
+	struct aio_plugin_data *aio_data = kmalloc(sizeof(struct aio_plugin_data), GFP_NOIO);
 
+	if(!aio_data)
+	{
+		if(callback)callback(private_data, -ENOMEM);
+		return;
+	}
 	aio_data->callback = callback;
 	aio_data->private_data = private_data;
 
@@ -113,8 +118,13 @@ inline static void plugin_write_data_async(const char *plugin, void *data, loff_
  **/
 inline static void plugin_read_data_async(const char *plugin, void *data, loff_t pos, unsigned int length, void *private_data, void (*callback)(void*,long))
 {
-	struct aio_plugin_data *aio_data = kmalloc(sizeof(struct aio_plugin_data), GFP_KERNEL);
+	struct aio_plugin_data *aio_data = kmalloc(sizeof(struct aio_plugin_data), GFP_NOIO);
 
+	if(!aio_data)
+	{
+		if(callback)callback(private_data, -ENOMEM);
+		return;
+	}
 	aio_data->callback = callback;
 	aio_data->private_data = private_data;
 

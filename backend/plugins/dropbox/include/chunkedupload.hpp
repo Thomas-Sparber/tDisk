@@ -1,6 +1,7 @@
 #ifndef CHUNKEDUPLOAD_HPP
 #define CHUNKEDUPLOAD_HPP
 
+#include <cstdint>
 #include <json/json.h>
 #include <ostream>
 #include <string>

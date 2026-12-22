@@ -1,8 +1,8 @@
 CC=gcc
 CXX=g++
-CFLAGS=-c -O3 -Wall -Wextra  -I./include -I../../utils -I../base/include -isystem../../libs/liboauthcpp/include/ -isystem../../libs/jsoncpp/include -Wdouble-promotion -Wuninitialized -fipa-pure-const -Wtrampolines -Wfloat-equal  -Wunsafe-loop-optimizations -Wcast-qual -Wcast-align -Wconversion -Wlogical-op -Wredundant-decls -Wshadow -Wint-to-pointer-cast
+CFLAGS=-c -O3 -Wall -Wextra  -I./include -I../../utils -I../base/include -isystem../../libs/liboauthcpp/include/ -isystem/usr/include/jsoncpp -Wdouble-promotion -Wuninitialized -fipa-pure-const -Wtrampolines -Wfloat-equal  -Wunsafe-loop-optimizations -Wcast-qual -Wcast-align -Wconversion -Wlogical-op -Wredundant-decls -Wshadow -Wint-to-pointer-cast
 CPPFLAGS=-std=c++11 -Weffc++
-LDFLAGS=-Wl,-rpath '-Wl,$$ORIGIN' -lcurl -L. -loauthcpp -ljsoncpp -lplugin-base -lnl-3 -lnl-genl-3 -lpthread
+LDFLAGS=-Wl,-rpath '-Wl,$$ORIGIN' -lcurl -L. -loauthcpp -ljsoncpp -lplugin-base -lnl-3 -lnl-genl-3 -luring -lpthread
 SOURCES=
 
 CPP_SOURCES= \
@@ -17,7 +17,7 @@ all: bin dropbox
 
 -include $(DEPS)
 
-dropbox: $(OBJECTS) liboauthcpp.so libplugin-base.so libjsoncpp.so
+dropbox: $(OBJECTS) liboauthcpp.so libplugin-base.so
 	@echo "Linking" $@
 	@$(CXX) -o $@ $(OBJECTS) $(LDFLAGS)
 
@@ -35,12 +35,10 @@ bin:
 liboauthcpp.so:
 	@ln -s ../../libs/liboauthcpp/build/$@ .
 
-libjsoncpp.so:
-	@ln -s ../../libs/jsoncpp/build/lib/$@ .
 
 libplugin-base.so:
 	@ln -s ../base/$@ .
 
 clean:
 	@echo "Cleaning"
-	@rm -rf bin/*.o bin/*.d dropbox liboauthcpp.so libplugin-base.so libjsoncpp.so
+	@rm -rf bin/*.o bin/*.d dropbox liboauthcpp.so libplugin-base.so

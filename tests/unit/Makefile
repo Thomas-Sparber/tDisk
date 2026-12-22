@@ -1,15 +1,17 @@
 CC ?= gcc
-CFLAGS ?= -Wall -Wextra -O1 -g
+CFLAGS ?= -Wall -Wextra -O2 -g
+SRC = ../../kernel_module/src
+TESTS = test_sector test_optimizer
 
-all: test_sector
+all: $(TESTS)
 
-test_sector: test_sector.c ../../kernel_module/src/tdisk_sector.h
-	$(CC) $(CFLAGS) -o $@ test_sector.c
+test_%: test_%.c unit.h $(SRC)/tdisk_sector.h $(SRC)/tdisk_optimizer.h
+	$(CC) $(CFLAGS) -o $@ $<
 
-test: test_sector
-	./test_sector
+test: $(TESTS)
+	@rc=0; for t in $(TESTS); do ./$$t || rc=1; done; exit $$rc
 
 clean:
-	rm -f test_sector
+	rm -f $(TESTS)
 
 .PHONY: all test clean

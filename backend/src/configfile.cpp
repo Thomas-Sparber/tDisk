@@ -77,9 +77,9 @@ void td::configuration::addDevice(const configuration::tdisk_config &device)
 		if(device.minornumber == orig_config.minornumber)
 			throw ConfigException("Minornumber ", orig_config.minornumber, " is used twice");
 
-		for(const string new_device : device.devices)
+		for(const string &new_device : device.devices)
 		{
-			for(const string orig_device : orig_config.devices)
+			for(const string &orig_device : orig_config.devices)
 			{
 				if(new_device == orig_device)
 					throw ConfigException("Two different tDisks can't share the same device");

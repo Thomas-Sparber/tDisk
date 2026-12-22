@@ -27,20 +27,10 @@
 #define MIN_NICE 20
 #endif //MIN_NICE
 
-/**
-  * This is just a hack in case the kernel was compiled
-  * with CONFIG_DEBUG_LOCK_ALLOC. Then mutex_lock is replaced
-  * with mutex_lock_nested which we can't use in a non GPL module...
-  * The function is then implemented in helpers.c
- **/
-#ifdef mutex_lock
-#undef mutex_lock
-extern void mutex_lock(struct mutex *lock);
-#endif //mutex_lock
-
 static int td_start_worker_thread(struct tdisk *td);
 static void td_stop_worker_thread(struct tdisk *td);
 static enum worker_status td_queue_work(void *private_data, struct kthread_work *work);
+static int td_set_max_sectors(struct tdisk *td, sector_t max_sectors);
 
 static int TD_MAJOR = 0;
 MODULE_LICENSE("GPL");
@@ -49,6 +39,87 @@ MODULE_DESCRIPTION(DRIVER_NAME " Driver");
 MODULE_ALIAS_BLOCKDEV_MAJOR(TD_MAJOR);
 
 DEFINE_IDR(td_index_idr);
+
+/**
+  * The features the module was built with (see config.h). Can be read from
+  * /sys/module/tdisk/parameters/features, e.g. by the tests.
+ **/
+static char td_features[] = ""
+#ifdef USE_NETLINK
+	"netlink "
+#endif
+#ifdef USE_PLUGINS
+	"plugins "
+#endif
+#ifdef USE_FILES
+	"files "
+#endif
+#ifdef MOVE_SECTORS
+	"move_sectors "
+#endif
+#ifdef AUTO_RESET_ACCESS_COUNT
+	"auto_reset_access_count "
+#endif
+#ifdef MEASURE_PERFORMANCE
+	"measure_performance "
+#endif
+#ifdef MEASURE_PING_PERFORMANCE
+	"measure_ping_performance "
+#endif
+#ifdef USE_INITIAL_OPTIMIZATION
+	"initial_optimization "
+#endif
+#ifdef ASYNC_OPERATIONS
+	"async_operations "
+#endif
+	;
+module_param_string(features, td_features, sizeof(td_features), 0444);
+MODULE_PARM_DESC(features, "Features this module was built with (read only)");
+
+#ifdef USE_FILES
+/**
+  * Whether block devices are accessed with direct I/O, i.e. without the
+  * page cache of the block device. Data is then cached only once (by the
+  * page cache of the tDisk itself), the measured performance is the one of
+  * the device and writes are on the device when the request is finished
+  * (otherwise they would be cached twice, which also means more data in
+  * volatile memory on a power loss). Files always use buffered I/O.
+  * It is off by default: the worker thread handles every segment of a
+  * request synchronously, one after the other. With direct I/O every
+  * segment waits for the device, without the page cache of the device
+  * merging and reading ahead. This is about 10 times slower (see
+  * tests/benchmark.sh).
+  * Is used for devices which are added afterwards. Asynchronous operations
+  * (ASYNC_OPERATIONS) always use direct I/O for block devices.
+ **/
+static bool td_direct_io = false;
+module_param_named(direct_io, td_direct_io, bool, 0644);
+MODULE_PARM_DESC(direct_io, "Access block devices without their page cache (default off)");
+#endif //USE_FILES
+
+#ifdef MOVE_SECTORS
+/**
+  * Minimum difference of the access counts for the optimizer to swap two
+  * sectors (see tdisk_optimizer.h). Can be changed at runtime in
+  * /sys/module/tdisk/parameters/hysteresis, it is used from the next
+  * optimizer round on.
+ **/
+static unsigned int td_hysteresis = TD_OPT_HYSTERESIS_DEFAULT;
+module_param_named(hysteresis, td_hysteresis, uint, 0644);
+MODULE_PARM_DESC(hysteresis, "Minimum access count difference for moving sectors (default " TO_XSTRING(TD_OPT_HYSTERESIS_DEFAULT) ")");
+#endif //MOVE_SECTORS
+
+/**
+  * Returns a random number (used for the logarithmic access counter)
+ **/
+static inline u32 td_random_u32(void)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,1,0)
+	return get_random_u32();
+#else
+	return prandom_u32();
+#endif
+}
 
 /**
   * Helpers to classify block layer requests. Since kernel 4.8 the
@@ -93,7 +164,12 @@ static int td_flush_devices(struct tdisk *td)
 
 	for(i = 0; i < td->internal_devices_count; ++i)
 	{
-		int internal_ret = flush_device(&td->internal_devices[i]);
+		int internal_ret;
+
+		//Devices which are not added yet are skipped
+		if(!device_is_ready(&td->internal_devices[i]))continue;
+
+		internal_ret = flush_device(&td->internal_devices[i]);
 
 		if(unlikely(internal_ret && internal_ret != -EINVAL))
 			ret = -EIO;
@@ -107,17 +183,15 @@ static int td_flush_devices(struct tdisk *td)
  **/
 static int td_write_all_indices(struct tdisk *td, struct td_internal_device *device)
 {
-	int ret = 0;
+	int ret;
+	loff_t skip = td->index_offset_byte;
+	u64 length = (u64)td->max_sectors * sizeof(struct sector_index);
 
-	loff_t skip = sizeof(struct tdisk_header);
-	void *data = td->indices;
-	loff_t length = td->header_size*td->blocksize - skip;
-	unsigned int u_length = (unsigned int)length;
+	//Exactly the in-memory index is written. The header area can be
+	//slightly larger (rounded up to the blocksize) but that part is unused.
+	if(unlikely(length > UINT_MAX))return -EFBIG;
 
-	//Header too big
-	//BUG_ON(length != u_length);
-
-	ret = write_data(device, data, skip, u_length);
+	ret = write_data(device, td->indices, skip, (unsigned int)length);
 
 	if(ret)printk(KERN_ERR "tDisk: Error writing all disk indices: %d. Offset: %llu, length: %llu\n", ret, skip, length);
 
@@ -127,39 +201,17 @@ static int td_write_all_indices(struct tdisk *td, struct td_internal_device *dev
 #ifdef AUTO_RESET_ACCESS_COUNT
 
 /**
-  * Divides the access count of all sectors by the lowest
-  * access count. Optionally, it's also written to disks
+  * Halves the access count of all sectors (aging). This is done when the
+  * access count of a sector reached its maximum. The indices are not
+  * written to the devices here: only the access counts change and they
+  * are written with the next index update.
  **/
-static void reset_access_count(struct tdisk *td, bool do_disk_operation)
+static void td_decay_access_counts(struct tdisk *td)
 {
-	tdisk_index disk;
 	sector_t sector;
-	__u16 min_access_count = (__u16)-1;
 
-	//Find lowest access count
-	for(sector = 0; sector < td->size_blocks; ++sector)
-	{
-		if(ACCESS_COUNT(td->indices[sector].access_count) < min_access_count)
-			min_access_count = ACCESS_COUNT(td->indices[sector].access_count);
-	}
-
-	//Needs to be at least 2
-	if(min_access_count < 2)min_access_count = 2;
-
-	//Divide all sector access count by lowest access count
-	for(sector = 0; sector < td->size_blocks; ++sector)
-	{
-		SET_ACCESS_COUNT(td->indices[sector].access_count, ACCESS_COUNT(td->indices[sector].access_count) / min_access_count);
-	}
-
-	if(do_disk_operation)
-	{
-		//Save sector indices
-		for(disk = 1; disk < td->internal_devices_count; ++disk)
-		{
-			td_write_all_indices(td, &td->internal_devices[disk-1]);
-		}
-	}
+	for(sector = 0; sector < td->max_sectors; ++sector)
+		td->indices[sector].access = td_access_decay(td->indices[sector].access);
 }
 
 #else
@@ -169,7 +221,7 @@ static void reset_access_count(struct tdisk *td, bool do_disk_operation)
 /**
   * Writes the given sector index to the given internal device
  **/
-int td_write_index_to_disk(struct tdisk *td, sector_t logical_sector, tdisk_index disk)
+static int td_write_index_to_disk(struct tdisk *td, sector_t logical_sector, tdisk_index disk)
 {
 	struct sector_index *actual;
 	loff_t position = td->index_offset_byte + (loff_t)logical_sector * (loff_t)sizeof(struct sector_index);
@@ -199,13 +251,14 @@ int td_write_index_to_disk(struct tdisk *td, sector_t logical_sector, tdisk_inde
   * as it was before the operation. e.g. if the sector was unused, the sector
   * is set to be used but the original value (unused) is retuned.
  **/
-int td_perform_index_operation(struct tdisk *td, int direction, sector_t logical_sector, struct sector_index *physical_sector, bool do_disk_operation, bool update_access_count)
+static int td_perform_index_operation(struct tdisk *td, int direction, sector_t logical_sector, struct sector_index *physical_sector, bool do_disk_operation, bool update_access_count)
 {
 	int ret = 0;
 	struct sector_index *actual;
 	loff_t position = td->index_offset_byte + (loff_t)logical_sector * (loff_t)sizeof(struct sector_index);
 	unsigned int length = sizeof(struct sector_index);
 
+	if(logical_sector >= td->max_sectors)return 1;
 	if(position + length > td->header_size * td->blocksize)return 1;
 	actual = &td->indices[logical_sector];
 
@@ -233,7 +286,9 @@ int td_perform_index_operation(struct tdisk *td, int direction, sector_t logical
 		{
 			for(disk = 1; disk <= td->internal_devices_count; ++disk)
 			{
-				td_write_index_to_disk(td, logical_sector, disk);
+				//Devices which are not added yet get all indices when they are added
+				if(device_is_ready(&td->internal_devices[disk-1]))
+					td_write_index_to_disk(td, logical_sector, disk);
 			}
 		}
 	}
@@ -241,17 +296,17 @@ int td_perform_index_operation(struct tdisk *td, int direction, sector_t logical
 	//Increment access count
 	if(update_access_count)
 	{
-		INC_ACCESS_COUNT(actual->access_count);
+		u32 rnd = td_access_inc_needs_random(actual->access) ? td_random_u32() : 0;
+		actual->access = td_access_inc(actual->access, rnd);
 
 #ifdef AUTO_RESET_ACCESS_COUNT
-		//printk_ratelimited(KERN_DEBUG "tDisk: access count: %u max: %u\n", actual->access_count, (typeof(actual->access_count))-1);
-		if(ACCESS_COUNT(actual->access_count) == (((typeof(actual->access_count))-1)>>1))
+		if(ACCESS_COUNT(actual->access) == TD_ACCESS_MAX)
 		{
-			printk(KERN_DEBUG "tDisk: Resetting tDisk access count\n");
-			reset_access_count(td, do_disk_operation);
+			printk(KERN_DEBUG "tDisk: Halving all access counts\n");
+			td_decay_access_counts(td);
 		}
 #else
-#pragma message "Reset auto access count is disabled"
+//Without automatic reset the access counts saturate at TD_ACCESS_MAX
 #endif //AUTO_RESET_ACCESS_COUNT
 	}
 
@@ -268,10 +323,79 @@ inline static unsigned long long td_get_device_performance(const struct td_inter
 }
 
 /**
+  * Swaps the physical positions of two logical sectors where at least one
+  * of them is a cache sector (logical sector >= size_blocks). Cache sectors
+  * don't contain data, so only the data of the other one is copied.
+  * The index is updated in steps which are all consistent: the cache
+  * sector is unmapped first, so no physical block is ever referenced by
+  * two logical sectors (a crash in between only loses one cache sector).
+  * Returns true on error.
+ **/
+static bool td_move_to_empty_sector(struct tdisk *td, sector_t logical_a, struct sector_index *a, sector_t logical_b, struct sector_index *b, bool do_disk_operation)
+{
+	struct sector_index data_old;
+	struct sector_index empty_old;
+	struct sector_index *data = a;
+	struct sector_index *empty = b;
+	sector_t logical_data = logical_a;
+	sector_t logical_empty = logical_b;
+	int ret = 0;
+
+	if(logical_a >= td->size_blocks)
+	{
+		swap(data, empty);
+		swap(logical_data, logical_empty);
+	}
+
+	data_old = *data;
+	empty_old = *empty;
+
+	//Copy the data (unless both are cache sectors)
+	if(logical_data < td->size_blocks)
+	{
+		u8 *buffer = vmalloc(td->blocksize);
+		if(!buffer)return true;
+
+		ret = read_data(&td->internal_devices[data_old.disk-1], buffer, (loff_t)data_old.sector * td->blocksize, td->blocksize);
+		td->internal_devices[data_old.disk-1].bytes_read -= td->blocksize;
+		if(ret == 0)
+		{
+			ret = write_data(&td->internal_devices[empty_old.disk-1], buffer, (loff_t)empty_old.sector * td->blocksize, td->blocksize);
+			td->internal_devices[empty_old.disk-1].bytes_written -= td->blocksize;
+		}
+		vfree(buffer);
+
+		if(ret)
+		{
+			printk(KERN_WARNING "tDisk: Error moving sector %llu: %d\n", logical_data, ret);
+			return true;
+		}
+
+		td->bytes_optimized += td->blocksize;
+	}
+
+	//1. unmap the cache sector
+	empty->disk = 0;
+	td_perform_index_operation(td, WRITE, logical_empty, empty, do_disk_operation, false);
+
+	//2. the data sector now uses the block of the cache sector
+	data->disk = empty_old.disk;
+	data->sector = empty_old.sector;
+	td_perform_index_operation(td, WRITE, logical_data, data, do_disk_operation, false);
+
+	//3. the cache sector uses the old block of the data sector
+	empty->disk = data_old.disk;
+	empty->sector = data_old.sector;
+	td_perform_index_operation(td, WRITE, logical_empty, empty, do_disk_operation, false);
+
+	return false;
+}
+
+/**
   * This function physically swaps the two given sectors.
   * This means it reads the data of both sectors, stores
   * sector a in sector b and vice versa and updates the
-  * indices
+  * indices. Returns true on error.
  **/
 static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_index *a, sector_t logical_b, struct sector_index *b, bool do_disk_operation)
 {
@@ -284,8 +408,8 @@ static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_
 	tdisk_index disk_b;
 	sector_t sector_b;
 	sector_t sector_a;
-	u16 access_count_a;
-	u16 access_count_b;
+	u8 access_a;
+	u8 access_b;
 	u8 *buffer_a;
 	u8 *buffer_b;
 
@@ -300,21 +424,25 @@ static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_
 	disk_b = b->disk;
 	sector_b = b->sector;
 	sector_a = a->sector;
-	access_count_a = a->access_count;
-	access_count_b = b->access_count;
+	access_a = a->access;
+	access_b = b->access;
 	pos_a = (loff_t)a->sector * td->blocksize;
 	pos_b = (loff_t)b->sector * td->blocksize;
 	pos_help_a = (loff_t)td->internal_devices[disk_a-1].move_help_sector * td->blocksize;
 	pos_help_b = (loff_t)td->internal_devices[disk_b-1].move_help_sector * td->blocksize;
 
+	//Cache sectors don't contain data, so only one block needs to be copied
+	if(logical_a >= td->size_blocks || logical_b >= td->size_blocks)
+		return td_move_to_empty_sector(td, logical_a, a, logical_b, b, do_disk_operation);
+
 	buffer_a = vmalloc(td->blocksize);
-	if(!buffer_a)return false;
+	if(!buffer_a)return true;
 
 	buffer_b = vmalloc(td->blocksize);
 	if(!buffer_b)
 	{
 		vfree(buffer_a);
-		return false;
+		return true;
 	}
 
 	//Count optimized bytes
@@ -337,8 +465,6 @@ static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_
 		goto out;
 	}
 
-
-
 	ret = write_data(&td->internal_devices[disk_a-1], buffer_a, pos_help_a, td->blocksize);
 	td->internal_devices[disk_a-1].bytes_written -= td->blocksize;
 	if(ret != 0)
@@ -348,8 +474,8 @@ static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_
 	}
 
 	a->disk = disk_a;
-	a->access_count = access_count_a;
-	a->sector = td->internal_devices[disk_a-1].move_help_sector;
+	a->access = access_a;
+	a->sector = (u32)td->internal_devices[disk_a-1].move_help_sector;
 	td_perform_index_operation(td, WRITE, logical_a, a, do_disk_operation, false);
 
 	ret = write_data(&td->internal_devices[disk_a-1], buffer_b, pos_a, td->blocksize);
@@ -361,8 +487,8 @@ static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_
 	}
 
 	b->disk = disk_a;
-	b->access_count = access_count_b;
-	b->sector = sector_a;
+	b->access = access_b;
+	b->sector = (u32)sector_a;
 	td_perform_index_operation(td, WRITE, logical_b, b, do_disk_operation, false);
 
 	ret = write_data(&td->internal_devices[disk_b-1], buffer_a, pos_b, td->blocksize);
@@ -374,8 +500,8 @@ static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_
 	}
 
 	a->disk = disk_b;
-	a->access_count = access_count_a;
-	a->sector = sector_b;
+	a->access = access_a;
+	a->sector = (u32)sector_b;
 	td_perform_index_operation(td, WRITE, logical_a, a, do_disk_operation, false);
 
  out:
@@ -383,262 +509,6 @@ static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_
 	vfree(buffer_b);
 
 	return (ret != 0);
-}
-
-#ifdef MOVE_SECTORS
-
-/**
-  * This is the callback which is used to sort the
-  * devices according to its performance
- **/
-static int td_sort_devices_callback(const void *a, const void *b)
-{
-	const struct sorted_internal_device *d_a = a;
-	const struct sorted_internal_device *d_b = b;
-
-	unsigned long long performance_a = td_get_device_performance(d_a->dev);
-	unsigned long long performance_b = td_get_device_performance(d_b->dev);
-
-	if(performance_a == performance_b)return 0;
-	else if(performance_a > performance_b)return 1;
-	else return -1;
-}
-
-/**
-  * Inserts the internal devices in the given array
-  * in an ordered manner
- **/
-static void td_insert_sorted_internal_devices(struct tdisk *td)
-{
-	unsigned int i;
-
-	for(i = 0; i < td->internal_devices_count; ++i)
-	{
-		INIT_LIST_HEAD(&td->sorted_devices[i].preferred_blocks);
-		td->sorted_devices[i].dev = &td->internal_devices[i];
-		td->sorted_devices[i].available_blocks = td->internal_devices[i].size_blocks;
-		td->sorted_devices[i].amount_blocks = 0;
-	}
-
-	//Sort array
-	sort(td->sorted_devices, td->internal_devices_count, sizeof(struct sorted_internal_device), &td_sort_devices_callback, NULL);
-}
-
-/**
-  * Finds the corresponding sorted device of the given
-  * td_internal_device
- **/
-static struct sorted_internal_device* td_find_sorted_device(struct sorted_internal_device *sorted_devices, struct td_internal_device *desired_device, unsigned int devices)
-{
-	unsigned int i;
-
-	for(i = 0; i < devices; ++i)
-	{
-		if(sorted_devices[i].dev == desired_device)
-		{
-			return &sorted_devices[i];
-		}
-	}
-	return NULL;
-}
-
-/**
-  * This function returns the sector_index in the given
-  * disk with the lowest access count.
-  * This is used when swapping a (high access) sector from a slower
-  * disk with a (lowest possible) sector from a faster disk.
-  * A sector with a lower access count has a lower probability
-  * of being moved to a faster disk in the near future.
- **/
-static struct sorted_sector_index* td_find_sector_index(struct sorted_internal_device *device, tdisk_index disk)
-{
-	struct sorted_sector_index *item;
-	struct sorted_sector_index *lowest = NULL;
-
-	list_for_each_entry(item, &device->preferred_blocks, device_assigned)
-	{
-		if(item->physical_sector->disk == disk)
-		{
-			if(lowest == NULL || ACCESS_COUNT(item->physical_sector->access_count) < ACCESS_COUNT(lowest->physical_sector->access_count))
-				lowest = item;
-		}
-	}
-
-	return lowest;
-}
-
-/**
-  * This is an optimizing function for assigning sectors
-  * properly to their devices. Obviously it is possible that
-  * two or more sectors have the same access count (or
-  * acceptable variation). So it is also possible that sector
-  * a and sector b have the same access count but are stored on
-  * the wrong disks (according to the sorting algorithm). So if
-  * they have the same access count they can simply be ignored.
- **/
-static struct sorted_sector_index* td_find_sector_index_acc(struct tdisk *td, struct sorted_internal_device *device, tdisk_index disk, __u16 access_count, bool is_cache_sector, bool is_faster)
-{
-	struct sorted_sector_index *item;
-	struct sorted_sector_index *ret = NULL;
-
-	list_for_each_entry(item, &device->preferred_blocks, device_assigned)
-	{
-		sector_t logical_sector = (sector_t)(item->physical_sector - td->indices);
-		bool swap_is_cache_sector = (logical_sector > td->size_blocks);
-
-		if(is_faster)
-		{
-			if(item->physical_sector->disk == disk && is_cache_sector == swap_is_cache_sector && (is_cache_sector || ACCESS_COUNT(item->physical_sector->access_count) <= access_count))
-			{
-				if(ret == NULL || ACCESS_COUNT(item->physical_sector->access_count) > ACCESS_COUNT(ret->physical_sector->access_count))
-					ret = item;
-			}
-		}
-		else
-		{
-			if(item->physical_sector->disk == disk && is_cache_sector == swap_is_cache_sector && (is_cache_sector || ACCESS_COUNT(item->physical_sector->access_count) >= access_count))
-			{
-				if(ret == NULL || ACCESS_COUNT(item->physical_sector->access_count) < ACCESS_COUNT(ret->physical_sector->access_count))
-					ret = item;
-			}
-		}
-	}
-
-	return ret;
-}
-
-/**
-  * This function assigns the sorted sectors to the sorted devices
-  * and tries to optimize it using the function td_find_sector_index_acc
-  * The result of this function is the base of the sectors to be swapped
- **/
-static void td_assign_sectors(struct tdisk *td)
-{
-	sector_t missing = td->size_blocks + td->cache_sectors;
-	unsigned int sorted_disk;
-	struct sorted_sector_index *sector;
-	struct sorted_sector_index *item_safe;
-
-	for(sorted_disk = 1; sorted_disk <= td->internal_devices_count; ++sorted_disk)
-		INIT_LIST_HEAD(&td->sorted_devices[sorted_disk-1].preferred_blocks);
-
-	sorted_disk = 1;
-
-	//Iterating over all sorted sectors in the tDisk (!!!)
-	//and assigning them to the corresponding internal device
-	//The sectors are processed according to access count
-	//and assigned to devices according to performance
-	list_for_each_entry(sector, &td->sorted_sectors_head, total_sorted)
-	{
-		//Not processing unused sectors
-		if(sector->physical_sector->disk == 0)continue;
-
-		//Count missing sectors
-		missing--;
-
-		//Here the counter available_blocks of the sorted_internal_device
-		//is used to assign the sectors. If there are no more free sectors
-		//the next sorted device is used
-		while(td->sorted_devices[sorted_disk-1].available_blocks == 0)
-		{
-			sorted_disk++;
-			MY_BUG_ON(sorted_disk > td->internal_devices_count, PRINT_UINT(sorted_disk), PRINT_ULL(missing));
-		}
-
-		td->sorted_devices[sorted_disk-1].available_blocks--;
-
-		//Adding sector to device's preferred blocks
-		INIT_LIST_HEAD(&sector->device_assigned);
-		list_add(&sector->device_assigned, &td->sorted_devices[sorted_disk-1].preferred_blocks);
-
-		//Here, the amount of correctly assigned blocks is counted.
-		//The memory offset is used to convert from sorted device
-		//to actual device
-		if(sector->physical_sector->disk == DEVICE_INDEX(td->sorted_devices[sorted_disk-1].dev, td->internal_devices))
-			td->sorted_devices[sorted_disk-1].amount_blocks++;
-	}
-
-	//All blocks must be used
-	for(sorted_disk = 1; sorted_disk <= td->internal_devices_count; ++sorted_disk)
-	{
-		//MY_BUG_ON(td->sorted_devices[sorted_disk-1].available_blocks != 0,
-		//	PRINT_ULL(td->sorted_devices[sorted_disk-1].available_blocks),
-		//	PRINT_UINT(DEVICE_INDEX(td->sorted_devices[sorted_disk-1].dev, td->internal_devices)));
-
-		if(td->sorted_devices[sorted_disk-1].available_blocks != 0)
-		{
-			printk(KERN_ERR "tDisk: While assigning sectors: available_blocks (%llu) of disk %u is not 0 as it should be\n",
-				td->sorted_devices[sorted_disk-1].available_blocks,
-				DEVICE_INDEX(td->sorted_devices[sorted_disk-1].dev, td->internal_devices));
-		}
-	}
-
-	//Trying to optimize a bit...
-	for(sorted_disk = 1; sorted_disk <= td->internal_devices_count; ++sorted_disk)
-	{
-		//Iterating over each element and looking
-		//for wrong elements. If there is another
-		//wrong element in the corresponding disk
-		//with the same access count it is just a
-		//matter of the sorting algorithm and can
-		//simply be swapped.
-		list_for_each_entry_safe(sector, item_safe, &td->sorted_devices[sorted_disk-1].preferred_blocks, device_assigned)
-		{
-			//Actual internal device calculated using memory offset
-			tdisk_index current_disk = DEVICE_INDEX(td->sorted_devices[sorted_disk-1].dev, td->internal_devices);
-
-			MY_BUG_ON(sector->physical_sector->disk == 0 || sector->physical_sector->disk > td->internal_devices_count, PRINT_INT(sector->physical_sector->disk));
-
-			if(sector->physical_sector->disk != current_disk)
-			{
-				//The sector to swap is only searched in the SLOWER
-				//devices BUT with an equal or HIGHER access count.
-
-				//The device offset which is used to only search in slower
-				//devices than the current
-				//unsigned int dev_off = sorted_disk-1+1;
-
-				//unsigned int dev_length = td->internal_devices_count-dev_off;
-
-				//This is the internal device where the current sector
-				//Should be stored according to its access count.
-				//Since we are just looking just for devices which
-				//Are slower than the current it can also be null
-				struct sorted_internal_device *corresponding = td_find_sorted_device(td->sorted_devices, &td->internal_devices[sector->physical_sector->disk-1], td->internal_devices_count);
-				struct sorted_sector_index *to_swap;
-
-				bool is_faster = corresponding < &td->sorted_devices[sorted_disk-1];
-
-				sector_t logical_sector = (sector_t)(sector->physical_sector - td->indices);
-				bool is_cache_sector = (logical_sector > td->size_blocks);
-
-				if(!corresponding)continue;
-
-				//Finds a sector with an equal or higher access count
-				//for the current disk inside the "corresponding"
-				to_swap = td_find_sector_index_acc(td, corresponding, current_disk, ACCESS_COUNT(sector->physical_sector->access_count), is_cache_sector, is_faster);
-
-				if(to_swap != NULL)
-				{
-					//printk(KERN_DEBUG "tDisk: %u: pre-swapping %u (%u - %u) with %u (%u - %u)\n", current_disk, sector-td->sorted_sectors, sector->physical_sector->disk, sector->physical_sector->access_count, to_swap-td->sorted_sectors, to_swap->physical_sector->disk, to_swap->physical_sector->access_count);
-
-					//Simply swap those sectors
-					BUG_ON(to_swap->physical_sector->disk != current_disk);
-					//if(sector->physical_sector->disk != sorted_disk)
-
-					list_del_init(&sector->device_assigned);
-					list_del_init(&to_swap->device_assigned);
-
-					list_add(&sector->device_assigned, &corresponding->preferred_blocks);
-					list_add(&to_swap->device_assigned, &td->sorted_devices[sorted_disk-1].preferred_blocks);
-
-					corresponding->amount_blocks++;
-					td->sorted_devices[sorted_disk-1].amount_blocks++;
-				}
-				//else printk(KERN_DEBUG "tDisk: %u: Didn't find a sector to swap %u (%u - %u) \n", current_disk, sector-td->sorted_sectors, sector->physical_sector->disk, sector->physical_sector->access_count);
-			}
-		}
-	}
 }
 
 /**
@@ -658,138 +528,107 @@ static bool td_is_ready(struct tdisk *td)
 	return true;
 }
 
+#ifdef MOVE_SECTORS
+
+/** Amount of sector indices which are scanned in one optimizer step **/
+#define TD_OPT_SCAN_CHUNK (1u << 18)
+
 /**
-  * This function moves the sector with the
-  * highest access count to the disk with the
-  * best performance.
-  * The function returns true and sets td->access_count_resort
-  * when a sector could be moved.
+  * Discards the current optimizer round. Must be called when the devices
+  * or the index changed (adding/removing a device). The next optimizer
+  * step starts a new round.
  **/
-static bool td_move_one_sector(struct tdisk *td)
+static void td_opt_reset(struct tdisk *td)
 {
-	bool swapped = false;
-	unsigned int sorted_disk;
-	struct sorted_sector_index *item;
-	struct sorted_sector_index *to_swap;
-	sector_t correctly_stored;
+	if(!td->opt)return;
+	td->opt->scanning = false;
+	td->opt->plan_count = 0;
+	td->opt->plan_next = 0;
+	td->opt_dirty = true;
+}
 
-	//Check if all devices are loaded
-	if(!td_is_ready(td))
-	{
-		//Not all disks are loaded yet
-		printk(KERN_DEBUG "tDisk: Not all disks are ready. Not moving sectors\n");
-		return false;
-	}
+/**
+  * Does one step of the sector optimization (see tdisk_optimizer.h):
+  * either scanning a chunk of the index or moving one pair of sectors.
+  * It is called by the worker thread when there are no requests to
+  * process. Returns secondary_work_to_do as long as there is something
+  * to do.
+ **/
+static enum worker_status td_optimize_step(struct tdisk *td)
+{
+	struct td_opt_state *st = td->opt;
+	tdisk_index disk;
 
-	if(td->sorted_devices == NULL)
+	if(!st || !td_is_ready(td))return secondary_work_finished;
+
+	//Sectors must not be moved while asynchronous requests are in flight
+	if(atomic_read(&td->async_inflight) != 0)return secondary_work_to_do;
+
+	//Execute the next planned swap
+	while(st->plan_next < st->plan_count)
 	{
-		//Create sorted devices
-		td->sorted_devices = vmalloc(sizeof(struct sorted_internal_device) * td->internal_devices_count);
-		if(!td->sorted_devices)
+		struct td_opt_swap *sw = &st->plan[st->plan_next++];
+
+		if(!td_opt_swap_valid(st, sw, td->indices, td->max_sectors, td->size_blocks))continue;
+
+		if(td_swap_sectors(td, sw->a, &td->indices[sw->a], sw->b, &td->indices[sw->b], true))
 		{
-			printk(KERN_WARNING "tDisk: Error allocating sorted_devices memory\n");
-			return false;
+			printk_ratelimited(KERN_WARNING "tDisk: Error moving sectors %llu and %llu\n", sw->a, sw->b);
+
+			//Not retrying to prevent an endless loop on a broken device
+			st->plan_count = 0;
+			return secondary_work_finished;
 		}
 
-		td_insert_sorted_internal_devices(td);
-
-		//Assigning the sorted sectors to the sorted devices...
-		td_assign_sectors(td);
+		//The placement changed, so another round is needed afterwards
+		td->opt_dirty = true;
+		return secondary_work_to_do;
 	}
 
-	correctly_stored = 0;
-	for(sorted_disk = 1; sorted_disk <= td->internal_devices_count; ++sorted_disk)
+	if(!st->scanning)
 	{
-		correctly_stored += td->sorted_devices[sorted_disk-1].amount_blocks;
-		/*printk(KERN_DEBUG "tDisk: Internal disk %u (speed: %u rank --> %llu): Capacity: %llu, Correctly stored: %llu, %u percent\n",
-						td->sorted_devices[sorted_disk-1].dev-td->internal_devices+1,
-						sorted_disk,
-						td_get_device_performance(td->sorted_devices[sorted_disk-1].dev),
-						td->sorted_devices[sorted_disk-1].dev->size_blocks,
-						td->sorted_devices[sorted_disk-1].amount_blocks,
-						(size_t)td->sorted_devices[sorted_disk-1].amount_blocks*100 / (size_t)td->sorted_devices[sorted_disk-1].dev->size_blocks);*/
-	}
+		bool all_equal = true;
 
-	//Moving the sector with highest access count to
-	//the disk with the best performance
-	for(sorted_disk = 1; sorted_disk <= td->internal_devices_count; ++sorted_disk)
-	{
-		struct sorted_sector_index *highest = NULL;
-		tdisk_index current_disk_index = DEVICE_INDEX(td->sorted_devices[sorted_disk-1].dev, td->internal_devices);
-		struct sorted_internal_device *other_disk;
-		tdisk_index other_disk_sorted_index;
+		//Nothing changed since the last complete round
+		if(!td->opt_dirty)return secondary_work_finished;
+		td->opt_dirty = false;
 
-		if(td->sorted_devices[sorted_disk-1].amount_blocks == td->sorted_devices[sorted_disk-1].dev->size_blocks)
+		if(td->opt_dev_count < td->internal_devices_count)
 		{
-			//All blocks are correctly stored. Moving on to slower disk...
-			continue;
-		}
-
-		//If we reach this point there is at least one
-		//sector stored on a wrong disk which should be
-		//stored on this disk.
-		//So searching the sector with the highest access
-		//count which gains the best performance.
-		list_for_each_entry(item, &td->sorted_devices[sorted_disk-1].preferred_blocks, device_assigned)
-		{
-			if(item->physical_sector->disk != current_disk_index)
+			vfree(td->opt_dev);
+			td->opt_dev_count = 0;
+			td->opt_dev = vmalloc(sizeof(struct td_opt_device) * td->internal_devices_count);
+			if(!td->opt_dev)
 			{
-				if(highest == NULL || ACCESS_COUNT(item->physical_sector->access_count) > ACCESS_COUNT(highest->physical_sector->access_count))
-					highest = item;
+				printk_ratelimited(KERN_WARNING "tDisk: No memory for the sector optimizer\n");
+				return secondary_work_finished;
 			}
+			td->opt_dev_count = td->internal_devices_count;
 		}
 
-		//Above there is a continue flag so there must
-		//be a wrong sector. Otherwise it is a bug
-		MY_BUG_ON(!highest, PRINT_ULL(td->sorted_devices[sorted_disk-1].amount_blocks), PRINT_ULL(td->sorted_devices[sorted_disk-1].dev->size_blocks));
-		other_disk = td_find_sorted_device(td->sorted_devices, &td->internal_devices[highest->physical_sector->disk-1], td->internal_devices_count);
-
-		BUG_ON(!other_disk);
-		other_disk_sorted_index = DEVICE_INDEX(other_disk, td->sorted_devices);
-
-		//Now looking at the disk where the current highest
-		//sector is stored for a block that belongs to
-		//the current disk
-		to_swap = td_find_sector_index(&td->sorted_devices[other_disk_sorted_index-1], current_disk_index);
-
-		//If no sector was found it means we have a circual dependency
-		//So we just skip to the next disk and proceed
-		while(to_swap == NULL && other_disk_sorted_index < td->internal_devices_count)
+		for(disk = 1; disk <= td->internal_devices_count; ++disk)
 		{
-			if(++other_disk_sorted_index != sorted_disk)
-				to_swap = td_find_sector_index(&td->sorted_devices[other_disk_sorted_index-1], current_disk_index);
+			st->perf[disk-1] = td_get_device_performance(&td->internal_devices[disk-1]);
+			if(st->perf[disk-1] != st->perf[0])all_equal = false;
 		}
 
-		if(to_swap != NULL)
-		{
-			//OK, now we found a sector of the possibly fastest disk
-			//which is stored on the possibly slowest disk. When we
-			//swap those sectors we gain the highest possible performance.
+		//Without performance differences there is nothing to optimize
+		if(all_equal)return secondary_work_finished;
 
-			sector_t logical_a = (sector_t)(highest-td->sorted_sectors);
-			sector_t logical_b = (sector_t)(to_swap-td->sorted_sectors);
-			struct sector_index *a = highest->physical_sector;
-			struct sector_index *b = to_swap->physical_sector;
-
-			//printk(KERN_DEBUG "tDisk: swapping logical sectors %llu (disk: %u, access: %u) and %llu (disk: %u, access: %u): %llu/%llu\n",
-			//		logical_a, a->disk, a->access_count, logical_b, b->disk, b->access_count, correctly_stored, td->size_blocks);
-
-			td_swap_sectors(td, logical_a, a, logical_b, b, true);
-
-			if(td->sorted_devices[sorted_disk-1].dev == &td->internal_devices[a->disk-1])
-				td->sorted_devices[sorted_disk-1].amount_blocks++;
-			if(td->sorted_devices[other_disk_sorted_index-1].dev == &td->internal_devices[b->disk-1])
-				td->sorted_devices[other_disk_sorted_index-1].amount_blocks++;
-
-			td->access_count_resort = 1;
-			swapped = true;
-			break;
-		}
-
-		if(swapped)break;
+		st->hysteresis = min_t(unsigned int, READ_ONCE(td_hysteresis), TD_OPT_KEY_CACHE);
+		td_opt_begin(st, td->opt_dev, td->internal_devices_count);
 	}
 
-	return swapped;
+	if(td_opt_scan(st, td->indices, td->max_sectors, td->size_blocks, TD_OPT_SCAN_CHUNK))
+	{
+		if(td_opt_plan(st, td->indices) == 0)
+		{
+			printk_ratelimited(KERN_DEBUG "tDisk: Sector placement is optimal\n");
+			return secondary_work_finished;
+		}
+	}
+
+	return secondary_work_to_do;
 }
 
 #else
@@ -798,13 +637,13 @@ static bool td_move_one_sector(struct tdisk *td)
 
 #ifdef MEASURE_PING_PERFORMANCE
 
-void td_measure_device_performance(struct td_internal_device *device, loff_t size)
+static void td_measure_device_performance(struct td_internal_device *device, loff_t size)
 {
 	u64 startTime;
 	u64 endTime;
 	unsigned long time = jiffies;
 	char *buffer = vmalloc(1048576);
-	unsigned int counter = 0;
+	u64 counter = 0;
 	u64 elapsed;
 
 	if(!buffer)
@@ -815,19 +654,18 @@ void td_measure_device_performance(struct td_internal_device *device, loff_t siz
 
 	startTime = ktime_get_ns();
 
-	while(jiffies-time < HZ*5)
+	while(jiffies-time < HZ*5 && (loff_t)(counter*1048576) < size)
 	{
-		read_data(device, buffer, counter*1048576, 1048576);
+		if(read_data(device, buffer, (loff_t)(counter*1048576), 1048576))break;
 		counter++;
-		if(counter*1048576 > size)break;
 	}
 
 	endTime = ktime_get_ns();
-	update_performance(READ, startTime, endTime, counter, &device->performance);
+	update_performance(READ, startTime, endTime, counter*1048576, &device->performance);
 
-	elapsed = (endTime - startTime) / 1000000000;
+	elapsed = div64_u64(endTime - startTime, 1000000);
 	if(elapsed == 0)elapsed = 1;
-	printk(KERN_DEBUG "tDisk: read %u MiB --> %u MiB/s\n", counter, counter/elapsed);
+	printk(KERN_DEBUG "tDisk: read %llu MiB in %llu ms --> %llu MiB/s\n", counter, elapsed, div64_u64(counter*1000, elapsed));
 
 	vfree(buffer);
 }
@@ -835,110 +673,6 @@ void td_measure_device_performance(struct td_internal_device *device, loff_t siz
 #else
 #pragma message "Ping performance measurement is disabled"
 #endif //MEASURE_PING_PERFORMANCE
-
-/**
-  * This callback is used by the list_sort to determine the
-  * order of a sector index
- **/
-int td_sector_index_callback_total(void *priv, struct list_head *a, struct list_head *b)
-{
-	struct sorted_sector_index *i_a = list_entry(a, struct sorted_sector_index, total_sorted);
-	struct sorted_sector_index *i_b = list_entry(b, struct sorted_sector_index, total_sorted);
-
-	if(i_a->physical_sector->disk == 0 && i_b->physical_sector->disk == 0)return 0;
-	if(i_a->physical_sector->disk == 0)return 1;
-	if(i_b->physical_sector->disk == 0)return -1;
-
-	return ACCESS_COUNT(i_b->physical_sector->access_count) - ACCESS_COUNT(i_a->physical_sector->access_count);
-}
-
-inline static bool compare_sectors(struct tdisk *td, struct sector_index *a, struct sector_index *b)
-{
-	sector_t logical_a = (sector_t)(a - td->indices);
-	sector_t logical_b = (sector_t)(b - td->indices);
-
-	//Obviously, used sectors are "larger" than unused sectors
-	if(a->disk != 0 && b->disk == 0)return true;
-	if(a->disk == 0 && b->disk != 0)return false;
-
-	//This condition is used for the cache functionality.
-	//Since the cache sectors are stored at the end of the tdisk we
-	//need to calculate the logical sector in order to find out
-	//if the sector is a cache sector.
-	//The reason why we need to do all this is because cache sectors
-	//Should be stored on the fastest disk to proovide the highest
-	//possible write performance...
-	if(logical_a >= td->size_blocks)
-	{
-		if(logical_b < td->size_blocks)return true;
-		else return false;
-	}
-	else if(logical_b >= td->size_blocks)return false;
-
-	//Obviously, sectors with a higher access count are "larger"
-	if(ACCESS_COUNT(a->access_count) > ACCESS_COUNT(b->access_count))return true;
-
-	return false;
-}
-
-/**
-  * This function sorts all the sector indices
-  * This is useful at the loading time
- **/
-bool td_reorganize_all_indices(struct tdisk *td)
-{
-	//Sort entire arry
-	//list_sort(NULL, &td->sorted_sectors_head, &td_sector_index_callback_total);
-
-	struct sorted_sector_index *item_safe;
-	struct sorted_sector_index *item;
-	struct sorted_sector_index *prev;
-
-	unsigned long start_time = jiffies;
-
-	bool did_something = false;
-	bool moved = true;
-	while(moved)
-	{
-		moved = false;
-		list_for_each_entry_safe(item, item_safe, &td->sorted_sectors_head, total_sorted)
-		{
-			//printk_ratelimited(KERN_DEBUG "tDisk sorting logical sector %u\n", item-td->sorted_sectors);
-			if(likely(item->total_sorted.prev != &td->sorted_sectors_head))
-			{
-				bool move = false;
-				prev = list_entry(item->total_sorted.prev, struct sorted_sector_index, total_sorted);
-
-				while(compare_sectors(td, item->physical_sector, prev->physical_sector))
-				{
-					move = true;
-					if(unlikely(prev->total_sorted.prev == &td->sorted_sectors_head))break;
-					prev = list_entry(prev->total_sorted.prev, struct sorted_sector_index, total_sorted);
-				}
-
-				if(move)
-				{
-					did_something = true;
-					moved = true;
-					list_del_init(&item->total_sorted);
-
-					if(unlikely(prev->total_sorted.prev == &td->sorted_sectors_head))
-					{
-						list_add(&item->total_sorted, &td->sorted_sectors_head);
-					}
-					else
-					{
-						list_add(&item->total_sorted, &prev->total_sorted);
-					}
-				}
-			}
-
-			if((jiffies - start_time) >= HZ && did_something)return did_something;
-		}
-	}
-
-	return did_something;
-}
 
 /**
   * Checks if the given disk header is compatible with the current driver.
@@ -1049,19 +783,45 @@ static int td_write_header(struct td_internal_device *device, struct tdisk_heade
 }
 
 /**
+  * Writes the header and all sector indices to all devices which are ready
+ **/
+static void td_write_all_headers(struct tdisk *td)
+{
+	tdisk_index i;
+
+	for(i = 1; i <= td->internal_devices_count; ++i)
+	{
+		struct td_internal_device *device = &td->internal_devices[i-1];
+		struct tdisk_header header;
+
+		if(!device_is_ready(device))continue;
+
+		memset(&header, 0, sizeof(header));
+		header.disk_index = i;
+		header.performance = device->performance;
+		header.blocksize = td->blocksize;
+		header.size_blocks = td->size_blocks;
+		header.current_max_sectors = td->max_sectors;
+
+		td_write_header(device, &header);
+		td_write_all_indices(td, device);
+		flush_device(device);
+	}
+}
+
+/**
   * Reads all the sector indices from the device and
   * stores them in data.
  **/
 static int td_read_all_indices(struct tdisk *td, struct td_internal_device *device, u8 *data)
 {
-	int ret = 0;
-	loff_t skip = sizeof(struct tdisk_header);
-	loff_t length = td->header_size * td->blocksize - skip;
-	unsigned int u_length = (unsigned int)length;
+	int ret;
+	loff_t skip = td->index_offset_byte;
+	u64 length = (u64)td->max_sectors * sizeof(struct sector_index);
 
-	BUG_ON(length != u_length);
+	if(unlikely(length > UINT_MAX))return -EFBIG;
 
-	ret = read_data(device, data, skip, u_length);
+	ret = read_data(device, data, skip, (unsigned int)length);
 
 	if(ret)printk(KERN_ERR "tDisk: Error reading all disk indices: %d\n", ret);
 	else printk(KERN_DEBUG "tDisk: Success reading all disk indices\n");
@@ -1074,7 +834,7 @@ static int td_read_all_indices(struct tdisk *td, struct td_internal_device *devi
   * This function finds a sector which is unused and
   * has the better performance than the given one.
  **/
-sector_t td_find_sector_for_better_performance(struct tdisk *td, sector_t sector)
+static sector_t td_find_sector_for_better_performance(struct tdisk *td, sector_t sector)
 {
 	tdisk_index i;
 	tdisk_index j;
@@ -1082,6 +842,7 @@ sector_t td_find_sector_for_better_performance(struct tdisk *td, sector_t sector
 	unsigned long long original_device_performance = td_get_device_performance(&td->internal_devices[disk-1]);
 	tdisk_index better_devices[TDISK_MAX_PHYSICAL_DISKS];
 	sector_t current_sector;
+	sector_t checked;
 
 	memset(better_devices, 0, sizeof(tdisk_index)*TDISK_MAX_PHYSICAL_DISKS);
 
@@ -1115,15 +876,23 @@ sector_t td_find_sector_for_better_performance(struct tdisk *td, sector_t sector
 	//No faster device found
 	if(better_devices[0] == 0)return sector;
 
-	//Try to find a free sector from a better device
-	for(current_sector = 0; current_sector < td->max_sectors; ++current_sector)
+	//Try to find a free sector from a better device. The search starts where
+	//the last search ended: free sectors before that position were already
+	//used, so this way filling the tDisk doesn't scan the whole index for
+	//every block.
+	if(td->initial_opt_hint >= td->max_sectors)td->initial_opt_hint = 0;
+	current_sector = td->initial_opt_hint;
+	for(checked = 0; checked < td->max_sectors; ++checked, ++current_sector)
 	{
-		if(td->indices[current_sector].disk == 0)break;
+		if(current_sector >= td->max_sectors)current_sector = 0;
+
+		//Unmapped logical sector
+		if(td->indices[current_sector].disk == 0)continue;
 
 		//A potential better sector must be resided on a different disk,
 		//not an unused disk (== 0) but an unused sector
 		if(td->indices[current_sector].disk == disk ||
-			SECTOR_USED(td->indices[current_sector].access_count))continue;
+			SECTOR_USED(td->indices[current_sector].access))continue;
 
 		for(j = 0; j < td->internal_devices_count && better_devices[j] != 0; ++j)
 		{
@@ -1135,10 +904,11 @@ sector_t td_find_sector_for_better_performance(struct tdisk *td, sector_t sector
 			{
 				//Better sector found
 				sector = current_sector;
+				td->initial_opt_hint = current_sector + 1;
 
 				//Sector from best device found.
 				//Exiting loop
-				if(j == 0)current_sector = td->max_sectors;
+				if(j == 0)checked = td->max_sectors;
 
 				//If we didn't find a free sector from the best disk yet
 				//we keep on searching... In some cases it really
@@ -1161,336 +931,265 @@ sector_t td_find_sector_for_better_performance(struct tdisk *td, sector_t sector
   * does the actual device operation. Disk performances are also
   * recorded.
  **/
+#ifdef USE_INITIAL_OPTIMIZATION
+/**
+  * The given logical sector is accessed for the first time. If there is
+  * an unused sector on a faster device, the two sectors are swapped (only
+  * the indices, there is no data yet).
+ **/
+static void td_initial_optimization(struct tdisk *td, sector_t sector, struct sector_index *physical_sector)
+{
+	sector_t better_sector = td_find_sector_for_better_performance(td, sector);
+
+	if(sector == better_sector)return;
+
+	swap(td->indices[better_sector].disk, td->indices[sector].disk);
+	swap(td->indices[better_sector].sector, td->indices[sector].sector);
+
+	td_write_index_to_disk(td, sector, td->indices[sector].disk);
+	td_write_index_to_disk(td, better_sector, td->indices[sector].disk);
+	td_write_index_to_disk(td, sector, td->indices[better_sector].disk);
+	td_write_index_to_disk(td, better_sector, td->indices[better_sector].disk);
+
+	//Re-reading swapped index but without affecting access count
+	td_perform_index_operation(td, READ, sector, physical_sector, false, false);
+}
+#endif //USE_INITIAL_OPTIMIZATION
+
+/**
+  * Looks up the internal device and the physical position of the given
+  * byte position of the tDisk. On success the device is returned and
+  * pos is set to the physical byte position on the device.
+ **/
+static struct td_internal_device* td_map_position(struct tdisk *td, loff_t pos_byte, loff_t *pos, unsigned int *offset_in_block)
+{
+	struct sector_index physical_sector;
+	struct td_internal_device *device;
+	uint64_t sector_div = (uint64_t)pos_byte;
+	unsigned int offset = td_div64_32(&sector_div, td->blocksize);
+	sector_t sector = (sector_t)sector_div;
+
+	*offset_in_block = offset;
+
+	if(unlikely(sector >= td->size_blocks))
+	{
+		printk_ratelimited(KERN_ERR "tDisk: requested sector %llu beyond disk size %llu\n", sector, td->size_blocks);
+		return NULL;
+	}
+
+	//Fetch physical index
+	if(td_perform_index_operation(td, READ, sector, &physical_sector, true, true) != 0)
+	{
+		printk_ratelimited(KERN_ERR "tDisk: Error reading logical sector index: %llu\n", sector);
+		return NULL;
+	}
+
+#ifdef USE_INITIAL_OPTIMIZATION
+	if(!SECTOR_USED(physical_sector.access))
+	{
+		//If the sector is not yet used we can try to find a
+		//faster disk to gain some performance
+		td_initial_optimization(td, sector, &physical_sector);
+	}
+#else
+#pragma message "Initial optimization is disabled"
+#endif //USE_INITIAL_OPTIMIZATION
+
+	if(physical_sector.disk == 0 || physical_sector.disk > td->internal_devices_count)
+	{
+		printk_ratelimited(KERN_ERR "tDisk: found invalid disk index for reading logical sector %llu: %u\n", sector, physical_sector.disk);
+		return NULL;
+	}
+
+	device = &td->internal_devices[physical_sector.disk - 1];	//-1 because 0 means unused
+	if(!device_is_ready(device))
+	{
+		printk_ratelimited(KERN_DEBUG "tDisk: Device %u is not ready. Probably not yet loaded...\n", physical_sector.disk);
+		return NULL;
+	}
+
+	//Calculate actual position in the physical disk
+	*pos = (loff_t)physical_sector.sector*td->blocksize + offset;
+	return device;
+}
+
+#ifndef ASYNC_OPERATIONS
+/**
+  * This function does the actual device operations. It extracts
+  * the logical sector and the data from the request. Then it
+  * searches for the corresponding disk and physical sector and
+  * does the actual device operation.
+ **/
 static int td_do_disk_operation(struct tdisk *td, struct request *rq)
 {
-	struct bio_vec bvec;
+	struct bio_vec segment;
 	struct req_iterator iter;
-	ssize_t len;
-	loff_t pos_byte;
-	int ret = 0;
-	struct sector_index physical_sector;
-
-	pos_byte = (loff_t)blk_rq_pos(rq) << 9;
+	loff_t pos_byte = (loff_t)blk_rq_pos(rq) << 9;
 
 	//Handle flush operations
 	if(rq_is_flush(rq))
 		return td_flush_devices(td);
 
 	//Normal file operations
-	rq_for_each_segment(bvec, rq, iter)
+	rq_for_each_segment(segment, rq, iter)
 	{
-		struct td_internal_device *device;
-		loff_t sector_div = pos_byte;
-		loff_t offset = __div64_32(&sector_div, td->blocksize);
-		sector_t sector = (sector_t)sector_div;
-		loff_t actual_pos_byte;
+		unsigned int done = 0;
 
-		if(unlikely(sector >= td->size_blocks))
+		//A segment can span two logical sectors of the tDisk (e.g. a 4 KiB
+		//page which is written at an offset which is not 4 KiB aligned).
+		//Those logical sectors can be stored at completely different
+		//positions, so the segment is split at the sector boundary.
+		while(done < segment.bv_len)
 		{
-			printk_ratelimited(KERN_ERR "tDisk: requested sector %llu beyond disk size %llu\n", sector, td->size_blocks);
-			ret = -EIO;
-			break;
-		}
+			struct td_internal_device *device;
+			struct bio_vec bvec;
+			loff_t actual_pos_byte;
+			unsigned int offset;
+			ssize_t len;
+			int ret;
 
-		//Fetch physical index
-		ret = td_perform_index_operation(td, READ, sector, &physical_sector, true, true);
-		if(ret != 0)
-		{
-			printk_ratelimited(KERN_ERR "tDisk: Error reading logical sector index: %llu\n", sector);
-			ret = -EIO;
-			break;
-		}
+			device = td_map_position(td, pos_byte, &actual_pos_byte, &offset);
+			if(!device)return -EIO;
 
-#ifdef USE_INITIAL_OPTIMIZATION
-		if(!SECTOR_USED(physical_sector.access_count))
-		{
-			//If the sector is not yet used we can try to find a
-			//faster disk to gain some performance
+			bvec.bv_page = segment.bv_page;
+			bvec.bv_offset = segment.bv_offset + done;
+			bvec.bv_len = min(segment.bv_len - done, td->blocksize - offset);
 
-			sector_t better_sector = td_find_sector_for_better_performance(td, sector);
-
-			if(sector != better_sector)
+			if(rq_is_discard(rq))
 			{
-				//printk(KERN_DEBUG "tDisk: optimizing sector %llu by using disk %u instead of %u\n", sector, td->indices[better_sector].disk, td->indices[sector].disk);
-
-				swap(td->indices[better_sector].disk, td->indices[sector].disk);
-				swap(td->indices[better_sector].sector, td->indices[sector].sector);
-
-				td_write_index_to_disk(td, sector, td->indices[sector].disk);
-				td_write_index_to_disk(td, better_sector, td->indices[sector].disk);
-				td_write_index_to_disk(td, sector, td->indices[better_sector].disk);
-				td_write_index_to_disk(td, better_sector, td->indices[better_sector].disk);
-
-				//Re- reading swapped index but without affecting access count
-				td_perform_index_operation(td, READ, sector, &physical_sector, false, false);
+				//Handle discard operations
+				ret = device_alloc(device, actual_pos_byte, bvec.bv_len);
+				if(ret)return ret;
 			}
-		}
-#else
-#pragma message "Initial optimization is disabled"
-#endif //USE_INITIAL_OPTIMIZATION
-
-		//Calculate actual position in the physical disk
-		actual_pos_byte = (loff_t)physical_sector.sector*td->blocksize + offset;
-
-		if(physical_sector.disk == 0 || physical_sector.disk > td->internal_devices_count)
-		{
-			printk_ratelimited(KERN_ERR "tDisk: found invalid disk index for reading logical sector %llu: %u\n", sector, physical_sector.disk);
-			ret = -EIO;
-			break;
-		}
-
-		device = &td->internal_devices[physical_sector.disk - 1];	//-1 because 0 means unused
-		if(!device_is_ready(device))
-		{
-			printk_ratelimited(KERN_DEBUG "tDisk: Device %u is not ready. Probably not yet loaded...\n", physical_sector.disk);
-			ret = -EIO;
-			break;
-		}
-
-		if(rq_is_discard(rq))
-		{
-			//Handle discard operations
-			len = (ssize_t)bvec.bv_len;
-			ret = device_alloc(device, actual_pos_byte, bvec.bv_len);
-			if(ret)break;
-		}
-		else if(rq_is_write(rq))
-		{
-			//Do write operation
-			len = write_bio_vec(device, &bvec, &actual_pos_byte);
-
-			if(unlikely((size_t)len != bvec.bv_len))
+			else if(rq_is_write(rq))
 			{
-				printk(KERN_ERR "tDisk: Write error at byte offset %llu, length %li/%u.\n", pos_byte, len, bvec.bv_len);
+				//Do write operation
+				len = write_bio_vec(device, &bvec, &actual_pos_byte);
 
-				if(len >= 0)ret = -EIO;
-				else ret = (int)len;
-				break;
+				if(unlikely((size_t)len != bvec.bv_len))
+				{
+					printk(KERN_ERR "tDisk: Write error at byte offset %llu, length %li/%u.\n", pos_byte, len, bvec.bv_len);
+					return (len >= 0) ? -EIO : (int)len;
+				}
 			}
-		}
-		else
-		{
-			//Do read operation
-			len = read_bio_vec(device, &bvec, &actual_pos_byte);
-
-			if(len < 0)
+			else
 			{
-				ret = (int)len;
-				break;
+				//Do read operation
+				len = read_bio_vec(device, &bvec, &actual_pos_byte);
+				if(len < 0)return (int)len;
+
+				//Short read (end of file): the rest is zero
+				if((size_t)len != bvec.bv_len)
+					zero_user(bvec.bv_page, bvec.bv_offset + (unsigned int)len, bvec.bv_len - (unsigned int)len);
+
+				flush_dcache_page(bvec.bv_page);
 			}
 
-			flush_dcache_page(bvec.bv_page);
-
-			if((size_t)len != bvec.bv_len)
-			{
-				struct bio *bio;
-				__rq_for_each_bio(bio, rq)zero_fill_bio(bio);
-				break;
-			}
+			pos_byte += bvec.bv_len;
+			done += bvec.bv_len;
 		}
 
-		pos_byte += len;
 		cond_resched();
 	}
 
-	return ret;
+	return 0;
 }
+#endif //ASYNC_OPERATIONS
 
 #ifdef ASYNC_OPERATIONS
 
 /**
-  * Writes the given sector index to the given internal device aysnchronously
- **/
-void td_write_index_to_disk_async(struct tdisk *td, sector_t logical_sector, tdisk_index disk, void *private_data, void (*callback)(void*,long))
-{
-	struct sector_index *actual;
-	loff_t position = td->index_offset_byte + (loff_t)logical_sector * (loff_t)sizeof(struct sector_index);
-	unsigned int length = sizeof(struct sector_index);
-
-	if(position + length > td->header_size * td->blocksize)
-	{
-		if(callback)callback(private_data, -ENOMEM);
-	}
-	actual = &td->indices[logical_sector];
-
-	write_data_async(&td->internal_devices[disk-1], actual, position, length, private_data, callback);
-}
-
-/**
-  * This callback is used for async file operations
+  * Called when all asynchronous operations of a request are finished.
+  * This can happen in interrupt context.
  **/
 static void async_request_callback(void *private_data, long ret)
 {
 	struct request *rq = private_data;
-	printk(KERN_DEBUG "tDisk: request finished, ret: %ld\n", ret);
-	if(ret > 0)
-	{
-		//Handle partial reads
-		if(!rq_is_write(rq))
-		{
-			if(unlikely((size_t)ret < blk_rq_bytes(rq)))
-			{
-				struct bio *bio = rq->bio;
+	struct tdisk *td = rq->q->queuedata;
 
-				bio_advance(bio, (unsigned int)ret);
-				zero_fill_bio(bio);
-			}
-		}
+	if(ret < 0)printk_ratelimited(KERN_ERR "tDisk: Async disk error: %ld\n", ret);
 
-		ret = 0;
-	}
-	else if(ret < 0)
-	{
-		printk(KERN_ERR "tDisk: Async disk error: %d\n", ret);
-		ret = -EIO;
-	}
-	
-
-#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
-	rq->errors = ret;
-	blk_mq_complete_request(rq);
-#else
-	blk_mq_end_request(rq, ret ? BLK_STS_IOERR : BLK_STS_OK);
-#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
+	atomic_dec(&td->async_inflight);
+	blk_mq_end_request(rq, (ret < 0) ? BLK_STS_IOERR : BLK_STS_OK);
 }
 
 /**
-  * This function does the actual device operations. It extracts
-  * the logical sector and the data from the request. Then it
-  * searches for the corresponding disk and physical sector and
-  * does the actual device operation. Disk performances are also
-  * recorded.
+  * Asynchronous version of td_do_disk_operation. The index lookup
+  * (and the initial optimization) is done synchronously, the data is
+  * read/written asynchronously. The request is finished in
+  * async_request_callback when all segments are done.
  **/
 static void td_do_disk_operation_async(struct tdisk *td, struct request *rq)
 {
-	struct bio_vec bvec;
+	struct bio_vec segment;
 	struct req_iterator iter;
-	loff_t pos_byte;
-	int ret;
-	struct sector_index physical_sector;
-
+	loff_t pos_byte = (loff_t)blk_rq_pos(rq) << 9;
 	struct multi_aio_data *multi_data;
 
-	pos_byte = (loff_t)blk_rq_pos(rq) << 9;
+	//The optimizer must not move sectors while requests are in flight
+	atomic_inc(&td->async_inflight);
 
-	//Handle flush operations
+	//Flush operations are done synchronously
 	if(rq_is_flush(rq))
 	{
-		ret = td_flush_devices(td);
-		async_request_callback(rq, 0);
+		async_request_callback(rq, td_flush_devices(td));
+		return;
 	}
 
-	multi_data = kmalloc(sizeof(struct multi_aio_data), GFP_KERNEL);
+	multi_data = kmalloc(sizeof(struct multi_aio_data), GFP_NOIO);
+	if(!multi_data)
+	{
+		async_request_callback(rq, -ENOMEM);
+		return;
+	}
 
 	atomic_set(&multi_data->ret, 0);
-	atomic_set(&multi_data->remaining, 1);
+	atomic_set(&multi_data->remaining, 1);	//Reference of this function
 	multi_data->length = (long)blk_rq_bytes(rq);
 	multi_data->private_data = rq;
 	multi_data->callback = async_request_callback;
 
-	//Normal file operations
-	rq_for_each_segment(bvec, rq, iter)
+	rq_for_each_segment(segment, rq, iter)
 	{
-		struct td_internal_device *device;
-		loff_t sector_div = pos_byte;
-		loff_t offset = __div64_32(&sector_div, td->blocksize);
-		sector_t sector = (sector_t)sector_div;
-		loff_t actual_pos_byte;
+		unsigned int done = 0;
 
-		if(unlikely(sector >= td->size_blocks))
+		//Segments are split at sector boundaries (see td_do_disk_operation)
+		while(done < segment.bv_len)
 		{
-			printk_ratelimited(KERN_ERR "tDisk: requested sector %llu beyond disk size %llu\n", sector, td->size_blocks);
-			atomic_inc(&multi_data->remaining);
-			file_multi_aio_complete(multi_data, -EIO);
-			break;
-		}
+			struct td_internal_device *device;
+			struct bio_vec bvec;
+			loff_t actual_pos_byte;
+			unsigned int offset;
 
-		//Fetch physical index
-		ret = td_perform_index_operation(td, READ, sector, &physical_sector, true, true);
-		if(ret != 0)
-		{
-			printk_ratelimited(KERN_ERR "tDisk: Error reading logical sector index: %llu\n", sector);
-			ret = -EIO;
-			break;
-		}
-
-#ifdef USE_INITIAL_OPTIMIZATION
-		if(!SECTOR_USED(physical_sector.access_count))
-		{
-			//If the sector is not yet used we can try to find a
-			//faster disk to gain some performance
-
-			sector_t better_sector = td_find_sector_for_better_performance(td, sector);
-
-			if(sector != better_sector)
+			device = td_map_position(td, pos_byte, &actual_pos_byte, &offset);
+			if(!device)
 			{
-				//printk(KERN_DEBUG "tDisk: optimizing sector %llu by using disk %u instead of %u\n", sector, td->indices[better_sector].disk, td->indices[sector].disk);
-
-				swap(td->indices[better_sector].disk, td->indices[sector].disk);
-				swap(td->indices[better_sector].sector, td->indices[sector].sector);
-
-				td_write_index_to_disk_async(td, sector, td->indices[sector].disk);
-				td_write_index_to_disk_async(td, better_sector, td->indices[sector].disk);
-				td_write_index_to_disk_async(td, sector, td->indices[better_sector].disk);
-				td_write_index_to_disk_async(td, better_sector, td->indices[better_sector].disk);
-
-				//Re- reading swapped index but without affecting access count
-				td_perform_index_operation(td, READ, sector, &physical_sector, false, false);
+				atomic_inc(&multi_data->ret);
+				goto out;
 			}
-		}
-#else
-#pragma message "Initial optimization is disabled"
-#endif //USE_INITIAL_OPTIMIZATION
 
-		//Calculate actual position in the physical disk
-		actual_pos_byte = (loff_t)physical_sector.sector*td->blocksize + offset;
+			bvec.bv_page = segment.bv_page;
+			bvec.bv_offset = segment.bv_offset + done;
+			bvec.bv_len = min(segment.bv_len - done, td->blocksize - offset);
 
-		if(physical_sector.disk == 0 || physical_sector.disk > td->internal_devices_count)
-		{
-			printk_ratelimited(KERN_ERR "tDisk: found invalid disk index for reading logical sector %llu: %u\n", sector, physical_sector.disk);
 			atomic_inc(&multi_data->remaining);
-			file_multi_aio_complete(multi_data, -EIO);
-			break;
-		}
+			if(rq_is_discard(rq))
+				file_multi_aio_complete(multi_data, device_alloc(device, actual_pos_byte, bvec.bv_len));
+			else if(rq_is_write(rq))
+				write_bio_vec_async(device, &bvec, actual_pos_byte, multi_data, &file_multi_aio_complete);
+			else
+				read_bio_vec_async(device, &bvec, actual_pos_byte, multi_data, &file_multi_aio_complete);
 
-		device = &td->internal_devices[physical_sector.disk - 1];	//-1 because 0 means unused
-		if(!device_is_ready(device))
-		{
-			printk_ratelimited(KERN_DEBUG "tDisk: Device %u is not ready. Probably not yet loaded...\n", physical_sector.disk);
-			atomic_inc(&multi_data->remaining);
-			file_multi_aio_complete(multi_data, -EIO);
-			break;
+			pos_byte += bvec.bv_len;
+			done += bvec.bv_len;
 		}
-
-		if(rq_is_discard(rq))
-		{
-			//Handle discard operations
-			atomic_inc(&multi_data->remaining);
-			ret = device_alloc(device, actual_pos_byte, bvec.bv_len);
-			file_multi_aio_complete(multi_data, ret);
-			if(ret)break;
-		}
-		else if(rq_is_write(rq))
-		{
-			//Do write operation
-			printk(KERN_DEBUG "tDisk: Async write operation\n");
-			atomic_inc(&multi_data->remaining);
-			write_bio_vec_async(device, &bvec, actual_pos_byte, multi_data, &file_multi_aio_complete);
-		}
-		else
-		{
-			//Do read operation
-			printk(KERN_DEBUG "tDisk: Async read operation\n");
-			atomic_inc(&multi_data->remaining);
-			read_bio_vec_async(device, &bvec, actual_pos_byte, multi_data, &file_multi_aio_complete);
-		}
-
-		pos_byte += bvec.bv_len;
-		cond_resched();
 	}
 
+ out:
+	//Dropping the reference of this function
 	file_multi_aio_complete(multi_data, 0);
 }
+
 #endif //ASYNC_OPERATIONS
 
 /**
@@ -1521,7 +1220,7 @@ static void td_reread_partitions(struct tdisk *td, struct block_device *bdev)
   * to store the sector indices if the tDisk would
   * be resized to the given size
  **/
-int td_get_max_sectors_header_increase(struct tdisk *td, sector_t max_sectors)
+static int td_get_max_sectors_header_increase(struct tdisk *td, sector_t max_sectors)
 {
 	sector_t header_size_byte_help = td->index_offset_byte + max_sectors * sizeof(struct sector_index);
 	size_t header_size_byte = (size_t)header_size_byte_help;
@@ -1545,12 +1244,19 @@ int td_get_max_sectors_header_increase(struct tdisk *td, sector_t max_sectors)
   * indices and sorted sectors if an error occurred
   * while adding a new internal device
  **/
-void td_reset_sectors(struct tdisk *td)
+static void td_reset_sectors(struct tdisk *td)
 {
-	if(td->indices != NULL)vfree(td->indices);
-	if(td->sorted_sectors != NULL)vfree(td->sorted_sectors);
+	vfree(td->indices);
+	td->indices = NULL;
 	td->max_sectors = 0;
 	td->header_size = 0;
+	td->size_blocks = 0;
+	td->cache_sectors = 0;
+	td->internal_devices_count = 0;
+
+	//Back to the state of a new, empty tDisk
+	if(td_set_max_sectors(td, 0) < 0)
+		printk(KERN_ERR "tDisk: Can't allocate the sector index\n");
 }
 
 /**
@@ -1560,67 +1266,35 @@ void td_reset_sectors(struct tdisk *td)
   * which are used to store the increased amount of sectors
   * (can be 0) or a negative value when an error happened.
  **/
-int td_set_max_sectors(struct tdisk *td, sector_t max_sectors)
+static int td_set_max_sectors(struct tdisk *td, sector_t max_sectors)
 {
-	int ret;
-	sector_t j;
-
 	//Just casting and hoping that it was previously checked using td_get_max_sectors_header_increase
-	size_t header_size_byte = (size_t)(td->index_offset_byte + max_sectors * sizeof(struct sector_index));
-
 	size_t new_header_size = (size_t)td_header_blocks(td->index_offset_byte, max_sectors, sizeof(struct sector_index), td->blocksize);
 
-	struct sector_index *new_indices;
-	struct sorted_sector_index *new_sorted_sectors;
-
-	//Simply casting. If header_size_byte didn't overflow, this shouln'd overflow as well
 	sector_t new_max_sectors = (sector_t)td_max_sectors_for_header(new_header_size, td->index_offset_byte, sizeof(struct sector_index), td->blocksize);
+
+	struct sector_index *new_indices;
+	int ret;
 
 	if(td->header_size == new_header_size)return 0;
 
 	//New max sectors must be greater or equal than before
 	MY_BUG_ON(td->max_sectors > new_max_sectors, PRINT_ULL(td->max_sectors), PRINT_ULL(new_max_sectors));
 
-	//Allocate disk indices
-	ret = -ENOMEM;
-	new_indices = vmalloc((size_t)(sizeof(struct sector_index) * new_max_sectors));
-	if(!new_indices)goto out;
-
-	//Allocate sorted disk indices
-	ret = -ENOMEM;
-	new_sorted_sectors = vmalloc((size_t)(sizeof(struct sorted_sector_index) * new_max_sectors));
-	if(!new_sorted_sectors)goto out_free_indices;
-
-	memset(new_indices, 0, (size_t)(sizeof(struct sector_index) * new_max_sectors));
-	memset(new_sorted_sectors, 0, (size_t)(sizeof(struct sorted_sector_index) * new_max_sectors));
+	new_indices = vzalloc((size_t)(sizeof(struct sector_index) * new_max_sectors));
+	if(!new_indices)return -ENOMEM;
 
 	//Copy old indices
-	memcpy(new_indices, td->indices, (size_t)(td->max_sectors * sizeof(struct sector_index)));
-	memcpy(new_sorted_sectors, td->sorted_sectors, (size_t)(td->max_sectors * sizeof(struct sorted_sector_index)));
+	if(td->indices)memcpy(new_indices, td->indices, (size_t)(td->max_sectors * sizeof(struct sector_index)));
 
-	//TODO lock index spinlock
-	swap(new_indices, td->indices);
-	swap(new_sorted_sectors, td->sorted_sectors);
-	swap(new_max_sectors, td->max_sectors);
-	swap(new_header_size, td->header_size);
+	//This function is only called while the tDisk is quiesced (or not yet
+	//running), so nobody else accesses the index while it is replaced
+	ret = (int)(new_header_size - td->header_size);
+	vfree(td->indices);
+	td->indices = new_indices;
+	td->max_sectors = new_max_sectors;
+	td->header_size = (unsigned int)new_header_size;
 
-	//Insert sorted indices
-	INIT_LIST_HEAD(&td->sorted_sectors_head);
-	for(j = 0; j < td->max_sectors; ++j)
-	{
-		INIT_LIST_HEAD(&td->sorted_sectors[j].total_sorted);
-		td->sorted_sectors[j].physical_sector = &td->indices[j];
-
-		list_add(&td->sorted_sectors[j].total_sorted, &td->sorted_sectors_head);
-	}
-	//TODO unlock index spinlock
-
-	ret = (int)(td->header_size - new_header_size);
-
-	vfree(new_sorted_sectors);
- out_free_indices:
-	vfree(new_indices);
- out:
 	return ret;
 }
 
@@ -1675,34 +1349,21 @@ static int td_add_check_file(struct tdisk *td, blk_mode_t mode, struct block_dev
   * Applies the internal_device_add_parameters to the actual new
   * internal device
  **/
-static int set_device_parameters(struct td_internal_device *new_device, struct internal_device_add_parameters __user *arg)
+static void set_device_parameters(struct td_internal_device *new_device, const struct internal_device_add_parameters *parameters)
 {
-	struct internal_device_add_parameters parameters;
+	new_device->type = parameters->type;
 
-	if(copy_from_user(&parameters, arg, sizeof(struct internal_device_add_parameters)) != 0)
-		return -EFAULT;
+	//The strings come from user space and are not necessarily terminated
+	memcpy(new_device->name, parameters->name, TDISK_MAX_INTERNAL_DEVICE_NAME);
+	new_device->name[TDISK_MAX_INTERNAL_DEVICE_NAME-1] = 0;
+	memcpy(new_device->path, parameters->path, TDISK_MAX_INTERNAL_DEVICE_NAME);
+	new_device->path[TDISK_MAX_INTERNAL_DEVICE_NAME-1] = 0;
 
-	new_device->type = parameters.type;
-	memcpy(new_device->name, parameters.name, TDISK_MAX_INTERNAL_DEVICE_NAME);
-	memcpy(new_device->path, parameters.path, TDISK_MAX_INTERNAL_DEVICE_NAME);
-
-	new_device->file = fget(parameters.fd);
-
-	return 0;
-}
-
-/**
-  * Applies the internal_device_add_parameters to the actual new
-  * internal device
- **/
-static int device_should_format(struct internal_device_add_parameters __user *arg)
-{
-	struct internal_device_add_parameters parameters;
-
-	if(copy_from_user(&parameters, arg, sizeof(struct internal_device_add_parameters)) != 0)
-		return -EFAULT;
-
-	return parameters.format;
+#ifdef USE_FILES
+	//Only files have a file descriptor
+	if(parameters->type == internal_device_type_file)
+		new_device->file = fget(parameters->fd);
+#endif //USE_FILES
 }
 
 /**
@@ -1716,26 +1377,138 @@ static int device_should_format(struct internal_device_add_parameters __user *ar
 static sector_t find_move_help_sector(struct tdisk *td, tdisk_index disk, sector_t max_sector)
 {
 	sector_t sector;
-	sector_t current_sector = 0;
+	unsigned long help;
+	unsigned long *used;
 
-	for(current_sector = td->header_size; current_sector < max_sector + td->header_size; ++current_sector)
+	//One pass over the index marks all physical blocks of the disk which
+	//are in use. The first unused one is the move help sector.
+	used = vzalloc(BITS_TO_LONGS(max_sector) * sizeof(unsigned long));
+	if(!used)
 	{
-		bool found = false;
-
-		for(sector = 0; sector < td->max_sectors; ++sector)
-		{
-			if(td->indices[sector].disk == disk && td->indices[sector].sector == current_sector)
-			{
-				found = true;
-				break;
-			}
-		}
-
-		if(!found)return current_sector;
+		printk(KERN_WARNING "tDisk: No memory to find the move help sector for disk %u\n", disk);
+		return td->header_size + max_sector;
 	}
 
-	printk(KERN_WARNING "tDisk: No move help sector found for disk %u! Using last: %llu\n", disk, current_sector);
-	return current_sector;
+	for(sector = 0; sector < td->max_sectors; ++sector)
+	{
+		sector_t physical = td->indices[sector].sector;
+
+		if(td->indices[sector].disk != disk || physical < td->header_size)continue;
+		if(physical - td->header_size < max_sector)
+			set_bit((long)(physical - td->header_size), used);
+	}
+
+	help = find_first_zero_bit(used, (unsigned long)max_sector);
+	vfree(used);
+
+	if(help >= max_sector)
+	{
+		printk(KERN_WARNING "tDisk: No move help sector found for disk %u! Using last: %llu\n", disk, td->header_size + max_sector);
+		return td->header_size + max_sector;
+	}
+
+	return td->header_size + help;
+}
+
+/**
+  * State which is needed to undo td_quiesce
+ **/
+struct td_quiesce_state
+{
+	unsigned int memflags;
+};
+
+/**
+  * Stops all I/O of the tDisk and waits until the worker thread is idle.
+  * Afterwards the index and the internal devices can be modified safely.
+  * Must be undone using td_unquiesce.
+ **/
+static void td_quiesce(struct tdisk *td, struct td_quiesce_state *q)
+{
+	//Waits for all requests in flight and blocks new ones. While the
+	//queue is frozen, memory allocations must not do I/O (which could
+	//need this tDisk)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,14,0)
+	q->memflags = blk_mq_freeze_queue(td->queue);
+#else
+	blk_mq_freeze_queue(td->queue);
+	q->memflags = memalloc_noio_save();
+#endif
+
+	spin_lock(&td->tdisk_lock);
+	td->modifying = true;
+	spin_unlock(&td->tdisk_lock);
+
+	//Waits until the worker finished its current work (e.g. moving a
+	//sector). Since the queue is frozen and modifying is set, it doesn't
+	//start any new work.
+	flush_kthread_worker_timeout(&td->worker_timeout);
+}
+
+/**
+  * Resumes the I/O after td_quiesce
+ **/
+static void td_unquiesce(struct tdisk *td, struct td_quiesce_state *q)
+{
+#ifdef MOVE_SECTORS
+	//Devices or index may have changed
+	td_opt_reset(td);
+#endif //MOVE_SECTORS
+
+	spin_lock(&td->tdisk_lock);
+	td->modifying = false;
+	spin_unlock(&td->tdisk_lock);
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,14,0)
+	blk_mq_unfreeze_queue(td->queue, q->memflags);
+#else
+	memalloc_noio_restore(q->memflags);
+	blk_mq_unfreeze_queue(td->queue);
+#endif
+}
+
+/**
+  * A function call which is executed by the worker thread
+ **/
+struct td_call
+{
+	struct kthread_work work;
+	struct completion done;
+	struct tdisk *td;
+	int (*fn)(struct tdisk *td, void *arg);
+	void *arg;
+	int ret;
+};
+
+static void td_call_work_fn(struct kthread_work *work)
+{
+	struct td_call *call = container_of(work, struct td_call, work);
+	call->ret = call->fn(call->td, call->arg);
+	complete(&call->done);
+}
+
+/**
+  * Executes the given function in the worker thread and waits for it.
+  * The worker thread is the only one which modifies the index and the
+  * device statistics while the tDisk is running. So functions which
+  * access those (e.g. the debug ioctls) run there to get consistent data.
+ **/
+static int td_worker_call(struct tdisk *td, int (*fn)(struct tdisk *td, void *arg), void *arg)
+{
+	struct td_call call;
+
+	init_thread_work_timeout(&call.work);
+	call.work.func = td_call_work_fn;
+	init_completion(&call.done);
+	call.td = td;
+	call.fn = fn;
+	call.arg = arg;
+	call.ret = 0;
+
+	enqueue_work(&td->worker_timeout, &call.work);
+	wait_for_completion(&call.done);
+
+	return call.ret;
 }
 
 /**
@@ -1746,57 +1519,47 @@ static sector_t find_move_help_sector(struct tdisk *td, tdisk_index disk, sector
  **/
 static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *bdev, struct internal_device_add_parameters __user *arg)
 {
-	struct address_space *mapping;
+	struct internal_device_add_parameters parameters;
+	struct td_quiesce_state quiesce;
 	struct tdisk_header header;
 	int error;
-	loff_t device_size;
+	loff_t device_size = 0;
 	sector_t sector = 0;
 	sector_t new_max_sectors;
 	struct sector_index *physical_sector;
+	struct sector_index new_entry;
 	struct td_internal_device new_device;
 	int index_operation_to_do;
-	int first_device = (td->internal_devices_count == 0);
+	bool first_device = (td->internal_devices_count == 0);
 	int additional_sectors;
-	bool format;
 
 	//Check for disk limit
 	if(td->internal_devices_count == TDISK_MAX_PHYSICAL_DISKS)
 	{
-		printk(KERN_ERR "tDisk: Limit (255) of devices reached.\n");
-		error = -ENODEV;
-		goto out;
+		printk(KERN_ERR "tDisk: Limit (%u) of devices reached.\n", TDISK_MAX_PHYSICAL_DISKS);
+		return -ENODEV;
 	}
 
-	spin_lock(&td->tdisk_lock);
-	td->modifying = true;
-	while(td->optimizing)
-	{
-		//We set the modifying flag to true so that the thread
-		//stops optimizing, but we still need to wait until the
-		//thread has finished its current work
-		printk_ratelimited(KERN_DEBUG "tDisk: Waiting for optimizer to finish before adding new device\n");
+	if(copy_from_user(&parameters, arg, sizeof(struct internal_device_add_parameters)) != 0)
+		return -EFAULT;
 
-		spin_unlock(&td->tdisk_lock);
-		msleep(1000);
-		spin_lock(&td->tdisk_lock);
-	}
-	spin_unlock(&td->tdisk_lock);
-
-	error = -EFAULT;
 	memset(&new_device, 0, sizeof(struct td_internal_device));
-	if(set_device_parameters(&new_device, arg) != 0)
-		goto out;
+	set_device_parameters(&new_device, &parameters);
 
-	format = device_should_format(arg);
-
+	//Preparing the new device. The tDisk itself is not touched yet,
+	//so it keeps working in the meantime (e.g. during the performance
+	//measurement)
 	switch(new_device.type)
 	{
 #ifdef USE_FILES
 	case internal_device_type_file:
+	{
+		struct address_space *mapping;
+
 		DEBUG_POINT(&td->debug, "tDisk: Adding new internal device file: %s (Path: %s)\n", new_device.name, new_device.path);
 		printk(KERN_INFO "tDisk: Adding new internal device file: %s (Path: %s)\n", new_device.name, new_device.path);
 		error = -EBADF;
-		if(!new_device.file)goto out;
+		if(!new_device.file)goto out_putf;
 
 		error = td_add_check_file(td, mode, bdev, new_device.file);
 		if(error)goto out_putf;
@@ -1805,11 +1568,19 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		new_device.old_gfp_mask = mapping_gfp_mask(mapping);
 		mapping_set_gfp_mask(mapping, new_device.old_gfp_mask & ~(__GFP_IO|__GFP_FS));
 
+#ifdef ASYNC_OPERATIONS
+		new_device.direct_io = file_can_direct_io(new_device.file);
+#else
+		new_device.direct_io = READ_ONCE(td_direct_io) && file_can_direct_io(new_device.file);
+#endif //ASYNC_OPERATIONS
+		if(new_device.direct_io)printk(KERN_INFO "tDisk: using direct I/O for %s\n", new_device.path);
+
 		//File size in bytes
 		device_size = file_get_size(new_device.file);
 		break;
+	}
 #else
-#pragma message "Files are disabled"
+	case internal_device_type_file:	//Disabled
 #endif //USE_FILES
 
 #ifdef USE_PLUGINS
@@ -1821,13 +1592,21 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		device_size = plugin_get_size(new_device.name);
 		break;
 #else
-#pragma message "Plugins are disabled"
+	case internal_device_type_plugin:	//Disabled
 #endif //USE_PLUGINS
 
 	default:
 		printk(KERN_WARNING "tDisk: Invalid device type %d\n", new_device.type);
 		error = -EINVAL;
-		goto out;
+		goto out_putf;
+	}
+
+	//The sector index can only address 2^32 blocks per device
+	if(div64_u64((u64)device_size, td->blocksize) > TD_MAX_PHYSICAL_BLOCKS)
+	{
+		printk(KERN_WARNING "tDisk: Device too large: %lld bytes. With a blocksize of %u, at most %llu bytes are supported per device\n", device_size, td->blocksize, TD_MAX_PHYSICAL_BLOCKS * td->blocksize);
+		error = -EFBIG;
+		goto out_putf;
 	}
 
 #ifdef MEASURE_PING_PERFORMANCE
@@ -1840,12 +1619,16 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 #pragma message "Ping performance measurement is disabled"
 #endif //MEASURE_PING_PERFORMANCE
 
-	error = td_read_header(td, &new_device, &header, first_device, &index_operation_to_do, format);
+	error = td_read_header(td, &new_device, &header, first_device, &index_operation_to_do, parameters.format != 0);
 	if(error)
 	{
 		printk(KERN_WARNING "tDisk: Can't read device header: %d\n", error);
 		goto out_putf;
 	}
+
+	//From here on the tDisk itself is modified. All I/O is stopped and
+	//the optimizer is paused until the device is added.
+	td_quiesce(td, &quiesce);
 
 	//Calculate new max_sectors of tDisk
 	if(index_operation_to_do == WRITE)
@@ -1855,7 +1638,7 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		for(disk = 1; disk <= td->internal_devices_count; ++disk)
 			device_size_blocks += (loff_t)td->internal_devices[disk-1].size_blocks * td->blocksize;
 
-		if(__div64_32(&device_size_blocks, td->blocksize))device_size_blocks++;
+		if(td_div64_32((uint64_t*)&device_size_blocks, td->blocksize))device_size_blocks++;
 		new_max_sectors = (sector_t)device_size_blocks;
 	}
 	else new_max_sectors = td->max_sectors;
@@ -1867,7 +1650,7 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		{
 			printk(KERN_ERR "tDisk: Can't add device with blocksize of %llu to tDisk with blocksize of %llu\n", header.blocksize, td->blocksize);
 			error = -EINVAL;
-			goto out_putf;
+			goto out_unquiesce_putf;
 		}
 
 		if(!first_device)
@@ -1884,14 +1667,14 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 	//If yes, also check if the new device has enough capacity
 	error = -ENOMEM;
 	additional_sectors = td_get_max_sectors_header_increase(td, new_max_sectors);
-	if(additional_sectors < 0)goto out_putf;
+	if(additional_sectors < 0)goto out_unquiesce_putf;
 
 	error = -EINVAL;
 	if(additional_sectors != 0)printk(KERN_DEBUG "tDisk: %d additional sectors needed --> %u\n", additional_sectors, td->header_size+(unsigned)additional_sectors);
 	if(device_size < ((loff_t)td->header_size+additional_sectors*(td->internal_devices_count+1)+1)*td->blocksize)	//Disk too small
 	{
 		printk(KERN_WARNING "tDisk: Can't add disk, too small: %llu. Should be at least %llu\n", device_size, ((loff_t)td->header_size+additional_sectors*(td->internal_devices_count+1)+1)*td->blocksize);
-		goto out_putf;
+		goto out_unquiesce_putf;
 	}
 
 	if(additional_sectors != 0)
@@ -1900,7 +1683,7 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		{
 			printk(KERN_ERR "tDisk: Can't add known disk because it would increase the tDisk index\n");
 			error = -EINVAL;
-			goto out_putf;
+			goto out_unquiesce_putf;
 		}
 
 		if(!td_is_ready(td))
@@ -1908,15 +1691,16 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 			printk(KERN_WARNING "tDisk: This disk would increase the tDisk index size but not all disks are loaded yet.\n");
 			printk(KERN_WARNING "tDisk: ...can't continue, please add all disks first.\n");
 			error = -EINVAL;
-			goto out_putf;
+			goto out_unquiesce_putf;
 		}
 
 		//Resize sector indices an sorted sectors
 		additional_sectors = td_set_max_sectors(td, new_max_sectors);
 		if(additional_sectors < 0)
 		{
+			//td_set_max_sectors didn't change anything
 			error = additional_sectors;
-			goto out_reset_sectors;
+			goto out_unquiesce_putf;
 		}
 		else if(additional_sectors == 0)printk(KERN_ERR "tDisk: sector increase was neccessary but was not performed!\n");
 	}
@@ -1928,12 +1712,10 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 	if(header.disk_index > td->internal_devices_count)td->internal_devices_count = (tdisk_index)(header.disk_index);
 
 	//Calculate actual device size
-	new_device.size_blocks = __div64_32_nomod((uint64_t)device_size, td->blocksize) - 1;	//-1 to leave one sector for movement
+	new_device.size_blocks = td_div64_32_nomod((uint64_t)device_size, td->blocksize) - 1;	//-1 to leave one sector for movement
 	printk(KERN_DEBUG "tDisk: new device size in blocks: %llu\n", new_device.size_blocks);
 
 	error = 0;
-
-	//set_device_ro(bdev, (td->flags & TD_FLAGS_READ_ONLY) != 0); //TODO move to function where tdisk is created
 
 	//Use the whole disk device and not the bdev given by the ioctl
 	//which might be a partition or can be closed in the meantime
@@ -1944,12 +1726,13 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 	{
 	case WRITE:
 		//Save sector indices
-		physical_sector = vmalloc(sizeof(struct sector_index));
+		physical_sector = &new_entry;
 		for(sector = 0; sector < new_device.size_blocks; ++sector, ++td->size_blocks)
 		{
 			int internal_ret;
+			memset(physical_sector, 0, sizeof(struct sector_index));
 			physical_sector->disk = (tdisk_index)(header.disk_index);
-			physical_sector->sector = td->header_size + sector;
+			physical_sector->sector = (u32)(td->header_size + sector);
 
 			if(td->indices[td->size_blocks+td->cache_sectors].disk != 0)
 				printk(KERN_WARNING "tDisk: Sector %llu was already used!\n", td->size_blocks+td->cache_sectors);
@@ -1962,13 +1745,12 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 				break;
 			}
 		}
-		vfree(physical_sector);
 
 		new_device.move_help_sector = td->header_size + sector;
 
 		if(td->percent_cache != 0)
 		{
-			sector_t additional_cache = __div64_32_nomod(new_device.size_blocks * td->percent_cache, 100);
+			sector_t additional_cache = td_div64_32_nomod(new_device.size_blocks * td->percent_cache, 100);
 			printk(KERN_DEBUG "tDisk: Additional cache: %lu sectors\n", additional_cache);
 			td->cache_sectors += additional_cache;
 			td->size_blocks -= additional_cache;
@@ -1980,20 +1762,23 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		header.current_max_sectors = td->max_sectors;
 		td_write_header(&new_device, &header);
 
-		//Write indices
+		//Write indices. The indices of the other devices are written after
+		//the device was added: if the index grew, their header area grew as
+		//well and still contains data which needs to be moved first.
 		td_write_all_indices(td, &new_device);
-		{
-			int disk;
-			for(disk = 1; disk <= td->internal_devices_count; ++disk)
-				if(device_is_ready(&td->internal_devices[disk-1]))
-					td_write_all_indices(td, &td->internal_devices[disk-1]);
-		}
 
 		break;
 	case TD_COMPARE:
 		//Reading all indices into temporary memory
 		physical_sector = vmalloc((size_t)(sizeof(struct sector_index) * td->max_sectors));
-		td_read_all_indices(td, &new_device, (u8*)physical_sector);
+		error = -ENOMEM;
+		if(!physical_sector)goto out_unquiesce_putf;
+		error = td_read_all_indices(td, &new_device, (u8*)physical_sector);
+		if(error)
+		{
+			vfree(physical_sector);
+			goto out_unquiesce_putf;
+		}
 
 		//Now comparing all sector indices
 		for(sector = 0; sector < td->max_sectors; ++sector)
@@ -2018,7 +1803,8 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		break;
 	case READ:
 		//reading all indices from disk
-		td_read_all_indices(td, &new_device, (u8*)td->indices);
+		error = td_read_all_indices(td, &new_device, (u8*)td->indices);
+		if(error)goto out_unquiesce_reset;
 
 		for(sector = 0; sector < td->max_sectors; ++sector)
 		{
@@ -2032,10 +1818,9 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		if(td->size_blocks == 0)
 		{
 			error = -EINVAL;
-			td->internal_devices_count = 0;
 			printk(KERN_WARNING "tDisk: size_blocks is 0. This probably means that the system crashed.\n");
 			printk(KERN_WARNING "tDisk: Sorry but the disk is broken. Maybe it can be reconstructed if you use another disk from this tDisk first\n");
-			goto out_reset_sectors;
+			goto out_unquiesce_reset;
 		}
 		printk(KERN_DEBUG "tDisk: %llu cache sectors\n", td->cache_sectors);
 		break;
@@ -2050,15 +1835,10 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 	{
 		//Header size increased. Let's create available sectors
 		//At the beginning of each disk by moving them to the new disk.
-		//Since this operation is very critical and wee need to use the
-		//newly inserted device before it is actually ready, we stop the
-		//queue to prevent any data corruption
+		//The tDisk is quiesced, so there is no I/O in the meantime.
 
 		sector_t search;
 		tdisk_index disk;
-
-		//Stopping queue
-		td_stop_worker_thread(td);
 
 		//Now we need to set the partially finished device
 		//to make sector movement possible
@@ -2079,7 +1859,7 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 					bool moved = false;
 					disk = td->indices[sector].disk;
 
-					for(search = td->max_sectors; search > sector; --search)
+					for(search = td->max_sectors - 1; search > sector; --search)
 					{
 						if(td->indices[search].disk == header.disk_index)
 						{
@@ -2087,15 +1867,31 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 							printk(KERN_DEBUG "tDisk: Moved header block %llu (disk: %u, sector: %llu) to %llu (disk: %u, sector: %llu)",
 									sector, td->indices[sector].disk, td->indices[sector].sector, search, td->indices[search].disk, td->indices[search].sector);
 
-							td_swap_sectors(td, sector, &td->indices[sector], search, &td->indices[search], true);
+							//The indices are not written to the devices here: their
+							//header area is exactly what is being freed. All indices
+							//are written when the device was added.
+							if(td_swap_sectors(td, sector, &td->indices[sector], search, &td->indices[search], false))
+							{
+								printk(KERN_ERR "tDisk: Error moving header block %llu\n", sector);
+								error = -EIO;
+								goto out_unquiesce_putf;
+							}
 
 							//Resetting moved-block values
 							td->indices[search].disk = 0;
 							td->indices[search].sector = 0;
-							td->indices[search].access_count = 0;
+							td->indices[search].access = 0;
 
-							//Set disks size
-							td->size_blocks--;
+							//The logical sector "search" is gone. It is the last
+							//logical sector of the new device, so usually a cache
+							//sector (otherwise the last visible sector)
+							if(search >= td->size_blocks)td->cache_sectors--;
+							else
+							{
+								if(search != td->size_blocks - 1)
+									printk(KERN_WARNING "tDisk: Removed logical sector %llu is not the last one (%llu)\n", search, td->size_blocks - 1);
+								td->size_blocks--;
+							}
 							td->internal_devices[disk-1].size_blocks--;
 
 							moved = true;
@@ -2113,13 +1909,15 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		for(disk = 1; disk <= td->internal_devices_count; ++disk)
 			printk(KERN_DEBUG "tDisk: disk %u size: %llu\n", disk, td->internal_devices[disk-1].size_blocks);
 
-
-		//Starting again the queue
-		td_start_worker_thread(td);
 	}
 
 	td->internal_devices[header.disk_index-1] = new_device;
 	printk(KERN_DEBUG "tDisk: new physical disk %u: size: %llu bytes. Logical size(%llu)\n", header.disk_index, device_size, td->size_blocks*td->blocksize);
+
+	//A new device changes size, index and header of all devices
+	if(index_operation_to_do == WRITE)td_write_all_headers(td);
+
+	td_unquiesce(td, &quiesce);
 
 	//let user-space know about this change
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(5,9,16)
@@ -2144,15 +1942,21 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 	if(first_device)bdgrab(bdev);
 #endif
 
-	td->modifying = false;
 	return 0;
 
- out_reset_sectors:
+ out_unquiesce_reset:
+	//Only used when the first device couldn't be loaded
 	td_reset_sectors(td);
+ out_unquiesce_putf:
+	td_unquiesce(td, &quiesce);
  out_putf:
-	if(new_device.file)fput(new_device.file);
- out:
-	td->modifying = false;
+#ifdef USE_FILES
+	if(new_device.file)
+	{
+		if(new_device.old_gfp_mask)mapping_set_gfp_mask(new_device.file->f_mapping, new_device.old_gfp_mask);
+		fput(new_device.file);
+	}
+#endif //USE_FILES
 	return error;
 }
 
@@ -2172,34 +1976,18 @@ static int td_remove_disk(struct tdisk *td, tdisk_index disk)
 	sector_t new_disk_size;
 	tdisk_index i;
 	struct tdisk_header invalid_header;
+	struct td_quiesce_state quiesce;
 
 	printk(KERN_DEBUG "tDisk: Removing internal device %u\n", disk);
 
-	spin_lock(&td->tdisk_lock);
-	td->modifying = true;
-	while(td->optimizing)
-	{
-		//We set the modifying flag to true so that the thread
-		//stops optimizing, but we still need to wait until the
-		//thread has finished its current work
-		printk_ratelimited(KERN_DEBUG "tDisk: Waiting for optimizer to finish before removing new device\n");
-
-		spin_unlock(&td->tdisk_lock);
-		msleep(1000);
-		spin_lock(&td->tdisk_lock);
-	}
-	spin_unlock(&td->tdisk_lock);
-
-	//For such a critical operation we need to stop the
-	//queue to prevent any data loss
-	td_stop_worker_thread(td);
-
-	if(disk == 0 || !device_is_ready(&td->internal_devices[disk-1]))
+	if(disk == 0 || disk > td->internal_devices_count || !device_is_ready(&td->internal_devices[disk-1]))
 	{
 		printk(KERN_WARNING "tDisk: Can't remove device %u because it is not ready\n", disk);
-		error = -EINVAL;
-		goto out;
+		return -EINVAL;
 	}
+
+	//For such a critical operation all I/O is stopped
+	td_quiesce(td, &quiesce);
 
 	//Move all sectors which belong to the internal device to the end of the tDisk
 	for(sector = 0; sector < td->max_sectors; ++sector)
@@ -2219,7 +2007,7 @@ static int td_remove_disk(struct tdisk *td, tdisk_index disk)
 			{
 				//Make sector "empty". look below for more details
 				td->indices[sector].disk = 0;
-				td->indices[sector].access_count = 0;
+				td->indices[sector].access = 0;
 				td->indices[sector].sector = 0;
 
 				amount_sectors_removed++;
@@ -2234,12 +2022,12 @@ static int td_remove_disk(struct tdisk *td, tdisk_index disk)
 				goto out;
 			}
 
-			if(!SECTOR_USED(td->indices[sector].access_count) && !SECTOR_USED(td->indices[sector_rev].access_count))
+			if(!SECTOR_USED(td->indices[sector].access) && !SECTOR_USED(td->indices[sector_rev].access))
 			{
 				//Both sectors are unused. We can simply swap
 				//the indices instead of copying data
 				swap(td->indices[sector].disk, td->indices[sector_rev].disk);
-				swap(td->indices[sector].access_count, td->indices[sector_rev].access_count);
+				swap(td->indices[sector].access, td->indices[sector_rev].access);
 				swap(td->indices[sector].sector, td->indices[sector_rev].sector);
 				td_perform_index_operation(td, WRITE, sector, &td->indices[sector], false, false);
 				td_perform_index_operation(td, WRITE, sector_rev, &td->indices[sector_rev], false, false);
@@ -2261,7 +2049,7 @@ static int td_remove_disk(struct tdisk *td, tdisk_index disk)
 			//we assume that the user either modified the partition table
 			//or resized the filesystem before.
 			td->indices[sector_rev].disk = 0;
-			td->indices[sector_rev].access_count = 0;
+			td->indices[sector_rev].access = 0;
 			td->indices[sector_rev].sector = 0;
 
 			amount_sectors_removed++;
@@ -2306,7 +2094,7 @@ static int td_remove_disk(struct tdisk *td, tdisk_index disk)
 	new_disk_size = 0;
 	for(i = 1; i <= td->internal_devices_count; ++i)
 		new_disk_size += td->internal_devices[i-1].size_blocks;
-	new_disk_size -= __div64_32_nomod(new_disk_size * td->percent_cache, 100);
+	new_disk_size -= td_div64_32_nomod(new_disk_size * td->percent_cache, 100);
 	td->size_blocks = new_disk_size;
 
 	//let user-space know about this change
@@ -2318,13 +2106,7 @@ static int td_remove_disk(struct tdisk *td, tdisk_index disk)
 #endif
 
  out:
- 	//Index needs to be resorted
- 	td->access_count_resort = 0;
-
-	td->modifying = false;
-
-	//Starting queue again
-	td_start_worker_thread(td);
+	td_unquiesce(td, &quiesce);
 	td_reread_partitions(td, td->block_device);
 
 	return error;
@@ -2357,23 +2139,37 @@ static int td_get_status(struct tdisk *td, struct tdisk_info __user *arg)
   * This function transfers information about the internal
   * devices to user space
  **/
+static int td_call_get_device_info(struct tdisk *td, void *arg)
+{
+	struct internal_device_info *info = arg;
+	struct td_internal_device *dev;
+
+	if(info->disk == 0 || info->disk > td->internal_devices_count)
+		return -EINVAL;
+
+	dev = &td->internal_devices[info->disk-1];
+	info->type = dev->type;
+	memcpy(info->name, dev->name, TDISK_MAX_INTERNAL_DEVICE_NAME);
+	memcpy(info->path, dev->path, TDISK_MAX_INTERNAL_DEVICE_NAME);
+	info->performance = dev->performance;
+	info->size = dev->size_blocks * td->blocksize;
+	info->bytes_read = dev->bytes_read;
+	info->bytes_written = dev->bytes_written;
+
+	return 0;
+}
+
 static int td_get_device_info(struct tdisk *td, struct internal_device_info __user *arg)
 {
 	struct internal_device_info info;
+	int ret;
 
 	if(copy_from_user(&info, arg, sizeof(struct internal_device_info)) != 0)
 		return -EFAULT;
 
-	if(info.disk == 0 || info.disk > td->internal_devices_count)
-		return -EINVAL;
-
-	info.type = td->internal_devices[info.disk-1].type;
-	memcpy(info.name, td->internal_devices[info.disk-1].name, TDISK_MAX_INTERNAL_DEVICE_NAME);
-	memcpy(info.path, td->internal_devices[info.disk-1].path, TDISK_MAX_INTERNAL_DEVICE_NAME);
-	info.performance = td->internal_devices[info.disk-1].performance;
-	info.size = td->internal_devices[info.disk-1].size_blocks * td->blocksize;
-	info.bytes_read = td->internal_devices[info.disk-1].bytes_read;
-	info.bytes_written = td->internal_devices[info.disk-1].bytes_written;
+	//The statistics are updated by the worker thread
+	ret = td_worker_call(td, td_call_get_device_info, &info);
+	if(ret)return ret;
 
 	if(copy_to_user(arg, &info, sizeof(info)) != 0)
 		return -EFAULT;
@@ -2385,19 +2181,58 @@ static int td_get_device_info(struct tdisk *td, struct internal_device_info __us
   * This function transfers information about the given
   * logical sector to user space
  **/
+/**
+  * Fills the user space representation of a sector index
+ **/
+static void td_fill_physical_sector_index(struct physical_sector_index *out, const struct sector_index *in)
+{
+	u32 estimate = td_access_estimate(ACCESS_COUNT(in->access));
+
+	out->disk = in->disk;
+	out->sector = in->sector;
+	out->access_count = (__u16)min_t(u32, estimate, 0xFFFF);
+	out->used = SECTOR_USED(in->access);
+}
+
+/**
+  * Copies a range of sector indices. Runs in the worker thread.
+ **/
+struct td_index_copy
+{
+	sector_t start;
+	sector_t count;
+	struct sector_index *buffer;
+};
+
+static int td_call_copy_indices(struct tdisk *td, void *arg)
+{
+	struct td_index_copy *copy = arg;
+
+	if(copy->start + copy->count > td->max_sectors)return -EINVAL;
+	memcpy(copy->buffer, &td->indices[copy->start], (size_t)copy->count * sizeof(struct sector_index));
+
+	return 0;
+}
+
 static int td_get_sector_index(struct tdisk *td, struct physical_sector_index __user *arg)
 {
 	struct physical_sector_index index;
+	struct sector_index entry;
+	struct td_index_copy copy;
+	int ret;
 
 	if(copy_from_user(&index, arg, sizeof(struct physical_sector_index)) != 0)
 		return -EFAULT;
 
 	if(index.sector >= td->max_sectors)return -EINVAL;
 
-	index.disk = td->sorted_sectors[index.sector].physical_sector->disk;
-	index.sector = td->sorted_sectors[index.sector].physical_sector->sector;
-	index.access_count = ACCESS_COUNT(td->sorted_sectors[index.sector].physical_sector->access_count);
-	index.used = SECTOR_USED(td->sorted_sectors[index.sector].physical_sector->access_count);
+	copy.start = index.sector;
+	copy.count = 1;
+	copy.buffer = &entry;
+	ret = td_worker_call(td, td_call_copy_indices, &copy);
+	if(ret)return ret;
+
+	td_fill_physical_sector_index(&index, &entry);
 
 	if(copy_to_user(arg, &index, sizeof(struct physical_sector_index)) != 0)
 		return -EFAULT;
@@ -2409,35 +2244,86 @@ static int td_get_sector_index(struct tdisk *td, struct physical_sector_index __
   * This function transfers information about all
   * logical sectors to user space
  **/
-static int td_get_all_sector_indices(struct tdisk *td, struct sector_info __user *arg)
+/** Amount of sector indices which are copied at once **/
+#define TD_INDEX_COPY_CHUNK 4096
+
+/**
+  * Copies the sector indices of a range of logical sectors to user space.
+  * At most req.count entries are written, so the buffer of user space can't
+  * overflow if the index grew in the meantime. The current size of the
+  * index is returned, so user space can detect that. The index is copied in
+  * chunks by the worker thread, I/O goes on in between. The size of the
+  * index doesn't change during the call (adding/removing devices needs the
+  * ctl_mutex as well).
+ **/
+static int td_get_sector_indices(struct tdisk *td, struct sector_info_request __user *arg)
 {
-	struct sorted_sector_index *pos;
-	struct sector_info info;
-	sector_t sorted_index = 0;
+	struct sector_info_request req;
+	struct sector_info __user *out;
+	struct td_index_copy copy;
+	struct sector_info *info;
+	sector_t max = td->max_sectors;
+	sector_t end;
+	sector_t start;
+	int ret = 0;
 
-	list_for_each_entry(pos, &td->sorted_sectors_head, total_sorted)
+	if(copy_from_user(&req, arg, sizeof(req)) != 0)
+		return -EFAULT;
+
+	out = u64_to_user_ptr(req.buffer);
+
+	end = req.start;
+	if(req.start < max)end = req.start + min_t(u64, req.count, max - req.start);
+
+	copy.buffer = vmalloc(TD_INDEX_COPY_CHUNK * sizeof(struct sector_index));
+	info = vmalloc(TD_INDEX_COPY_CHUNK * sizeof(struct sector_info));
+	if(!copy.buffer || !info)
 	{
-		info.physical_sector.disk = pos->physical_sector->disk;
-		info.physical_sector.sector = pos->physical_sector->sector;
-		info.physical_sector.access_count = ACCESS_COUNT(pos->physical_sector->access_count);
-		info.physical_sector.used = SECTOR_USED(pos->physical_sector->access_count);
-		info.access_sorted_index = sorted_index;
-		info.logical_sector = (__u64)(pos - td->sorted_sectors);
-
-		if(copy_to_user(&arg[sorted_index], &info, sizeof(struct sector_info)) != 0)
-			return -EFAULT;
-
-		sorted_index++;
+		ret = -ENOMEM;
+		goto out;
 	}
 
-	return 0;
+	for(start = req.start; start < end; start += TD_INDEX_COPY_CHUNK)
+	{
+		sector_t i;
+
+		copy.start = start;
+		copy.count = min_t(sector_t, TD_INDEX_COPY_CHUNK, end - start);
+		ret = td_worker_call(td, td_call_copy_indices, &copy);
+		if(ret)goto out;
+
+		for(i = 0; i < copy.count; ++i)
+		{
+			memset(&info[i], 0, sizeof(info[i]));
+			td_fill_physical_sector_index(&info[i].physical_sector, &copy.buffer[i]);
+			info[i].logical_sector = start + i;
+		}
+
+		if(copy_to_user(&out[start - req.start], info, (size_t)copy.count * sizeof(struct sector_info)) != 0)
+		{
+			ret = -EFAULT;
+			goto out;
+		}
+
+		cond_resched();
+	}
+
+	req.count = end - req.start;
+	req.max_sectors = max;
+	req.size_blocks = td->size_blocks;
+	if(copy_to_user(arg, &req, sizeof(req)) != 0)ret = -EFAULT;
+
+ out:
+	vfree(info);
+	vfree(copy.buffer);
+	return ret;
 }
 
 /**
   * This function clears the access count of all
   * sectors. This is just for debugging purposes.
  **/
-static int td_clear_access_count(struct tdisk *td)
+static int td_call_clear_access_count(struct tdisk *td, void *arg)
 {
 	sector_t i;
 
@@ -2446,10 +2332,17 @@ static int td_clear_access_count(struct tdisk *td)
 		//Only the access count is reset. The sector must stay marked as used,
 		//otherwise the initial optimization would remap it (index only, without
 		//moving the data) the next time it is accessed and the data would be lost.
-		RESET_ACCESS_COUNT(td->sorted_sectors[i].physical_sector->access_count);
+		RESET_ACCESS_COUNT(td->indices[i].access);
 	}
 
+	td->opt_dirty = true;
 	return 0;
+}
+
+static int td_clear_access_count(struct tdisk *td)
+{
+	//The access counts are modified by the worker thread
+	return td_worker_call(td, td_call_clear_access_count, NULL);
 }
 
 /**
@@ -2494,8 +2387,8 @@ static int td_ioctl(struct block_device *bdev, blk_mode_t mode, unsigned int cmd
 	case TDISK_GET_SECTOR_INDEX:
 		err = td_get_sector_index(td, (struct physical_sector_index __user *) arg);
 		break;
-	case TDISK_GET_ALL_SECTOR_INDICES:
-		err = td_get_all_sector_indices(td, (struct sector_info __user *) arg);
+	case TDISK_GET_SECTOR_INDICES:
+		err = td_get_sector_indices(td, (struct sector_info_request __user *) arg);
 		break;
 	case TDISK_CLEAR_ACCESS_COUNT:
 		err = td_clear_access_count(td);
@@ -2536,7 +2429,7 @@ static int td_compat_ioctl(struct block_device *bdev, blk_mode_t mode, unsigned 
 	case TDISK_GET_STATUS:
 	case TDISK_GET_DEVICE_INFO:
 	case TDISK_GET_SECTOR_INDEX:
-	case TDISK_GET_ALL_SECTOR_INDICES:
+	case TDISK_GET_SECTOR_INDICES:
 	case TDISK_CLEAR_ACCESS_COUNT:
 	case TDISK_GET_DEBUG_INFO:
 	case CDROM_GET_CAPABILITY:
@@ -2561,7 +2454,10 @@ static int td_compat_ioctl(struct block_device *bdev, blk_mode_t mode, unsigned 
 static int td_open(struct gendisk *disk, blk_mode_t mode)
 {
 	struct tdisk *td = disk->private_data;
-	if(!td)return -ENXIO;
+
+	//td_open is called with disk->open_mutex held, tdisk_remove sets
+	//deleting while holding it as well
+	if(!td || td->deleting)return -ENXIO;
 
 	atomic_inc(&td->refcount);
 
@@ -2751,6 +2647,10 @@ static enum worker_status td_queue_work(void *private_data, struct kthread_work 
 		struct td_command *cmd = container_of(work, struct td_command, td_work);
 		int ret = 0;
 
+		//The access counts change with every request, so the
+		//optimizer has something to do afterwards
+		td->opt_dirty = true;
+
 		if(rq_is_write(cmd->rq) && (td->flags & TD_FLAGS_READ_ONLY))
 			ret = -EIO;
 		else if(td->internal_devices_count == 0)
@@ -2758,23 +2658,14 @@ static enum worker_status td_queue_work(void *private_data, struct kthread_work 
 		else
 		{
 #ifdef ASYNC_OPERATIONS
+			//The request is completed asynchronously
 			td_do_disk_operation_async(td, cmd->rq);
+			return next_primary_work;
 #else
 			ret = td_do_disk_operation(td, cmd->rq);
 #endif //ASYNC_OPERATIONS
 		}
 
-#ifdef ASYNC_OPERATIONS
-		//if(ret != -EIOCBQUEUED)
-		//{
-	#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
-		//	cmd->rq->errors = -EIO;
-		//	blk_mq_complete_request(cmd->rq);
-	#else
-		//	blk_mq_complete_request(cmd->rq, -EIO);
-	#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
-		//}
-#else
 	#if LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
 		if(ret)cmd->rq->errors = -EIO;
 		blk_mq_complete_request(cmd->rq);
@@ -2785,81 +2676,29 @@ static enum worker_status td_queue_work(void *private_data, struct kthread_work 
 		//must be finished directly with its status
 		blk_mq_end_request(cmd->rq, ret ? BLK_STS_IOERR : BLK_STS_OK);
 	#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
-#endif //ASYNC_OPERATIONS
-
-		//Setting this flag is required to force resoring the indices
-		//if the worker was disturbed during sector movement
-		td->access_count_resort = 0;
 
 		return next_primary_work;
 	}
 	else
 	{
 #ifdef MOVE_SECTORS
-		enum worker_status ret_val;
+		bool modifying;
 
 		//Return if there are no devices attached yet
 		if(td->internal_devices_count == 0)
 			return secondary_work_finished;
 
 		spin_lock(&td->tdisk_lock);
-		if(td->modifying)
-		{
-			printk_ratelimited(KERN_DEBUG "tDisk: Not optimizing because the tDisk is currently being modified\n");
-
-			//We can't optimize the tDisk while it is being modified
-			spin_unlock(&td->tdisk_lock);
-
-			//Returning secondary_work_finished so the thread goes to sleep
-			return secondary_work_finished;
-		}
-		td->optimizing = true;
+		modifying = td->modifying;
 		spin_unlock(&td->tdisk_lock);
+
+		//We can't optimize the tDisk while it is being modified.
+		//Returning secondary_work_finished so the thread goes to sleep
+		if(modifying)return secondary_work_finished;
 
 		//No work to do. This means we have reached the timeout
 		//and have now the opportunity to organize the sectors.
-
-		if(td->access_count_resort == 0)
-		{
-			bool still_to_sort;
-
-			printk(KERN_DEBUG "tDisk: nothing to do anymore. Sorting sectors\n");
-
-			still_to_sort = td_reorganize_all_indices(td);
-
-			if(still_to_sort)
-			{
-				printk(KERN_DEBUG "tDisk: Still sectors to sort. Doing next time...\n");
-			}
-			else
-			{
-				printk(KERN_DEBUG "tDisk: Done sorting sectors. Now moving sectors\n");
-
-				if(td->sorted_devices != NULL)
-				{
-					vfree(td->sorted_devices);
-					td->sorted_devices = NULL;
-				}
-
-				//Setting to true so the next time we will do move operations
-				td->access_count_resort = 1;
-			}
-
-			ret_val = secondary_work_to_do;
-		}
-		else
-		{
-			//printk(KERN_DEBUG "tDisk: nothing to do anymore. Moving sectors\n");
-
-			td->access_count_resort = 0;
-			td_move_one_sector(td);
-
-			if(td->access_count_resort)ret_val = secondary_work_to_do;
-			else ret_val = secondary_work_finished;
-		}
-
-		td->optimizing = false;
-		return ret_val;
+		return td_optimize_step(td);
 #else
 #pragma message "Moving sectors is disabled"
 		return secondary_work_finished;
@@ -2894,6 +2733,12 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 
 	td->size_blocks = 0;
 	td->percent_cache = params->percent_cache;
+
+	mutex_init(&td->ctl_mutex);
+	spin_lock_init(&td->tdisk_lock);
+	atomic_set(&td->refcount, 0);
+	atomic_set(&td->async_inflight, 0);
+	td->opt_dirty = true;
 
 	//allocate id, if id >= 0, we're requesting that specific id
 	if(params->minornumber >= 0)
@@ -2977,6 +2822,15 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 	err = td_set_max_sectors(td, 0);
 	if(err < 0)goto out_free_disk;
 
+#ifdef MOVE_SECTORS
+	err = -ENOMEM;
+	td->opt = kzalloc(sizeof(struct td_opt_state), GFP_KERNEL);
+	if(!td->opt)goto out_free_disk;
+#endif //MOVE_SECTORS
+
+	//The worker needs the number for its name
+	td->number = params->minornumber;
+
 	//Start the worker thread which handles all the disk
 	//operations such as reading, writing and all the sector
 	//movements.
@@ -2993,15 +2847,11 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 	disk->flags |= GENHD_FL_EXT_DEVT;
 #endif
 
-	mutex_init(&td->ctl_mutex);
-
 #if LINUX_VERSION_CODE > KERNEL_VERSION(5,4,290)
 	mutex_init(&td->open_mutex);
 #endif //LINUX_VERSION_CODE > KERNEL_VERSION(5,4,290)
 
-	atomic_set(&td->refcount, 0);
 	td->number		= params->minornumber;
-	spin_lock_init(&td->tdisk_lock);
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(5,16,20)
 	disk->major		= TD_MAJOR;
 	disk->first_minor	= params->minornumber;
@@ -3041,8 +2891,10 @@ out_free_queue:
 out_cleanup_tags:
 	blk_mq_free_tag_set(&td->tag_set);
 out_free_idr:
-	idr_remove(&td_index_idr, params->minornumber);
+	idr_remove(&td_index_idr, (unsigned long)params->minornumber);
 out_free_dev:
+	vfree(td->indices);
+	kfree(td->opt);
 	kfree(td);
 out:
 	return err;
@@ -3056,57 +2908,55 @@ int tdisk_remove(struct tdisk *td)
 {
 	tdisk_index i;
 
+	//Nobody must use the tDisk anymore. td_open is called with open_mutex
+	//held, so after setting deleting nobody can open the tDisk anymore.
+#if LINUX_VERSION_CODE > KERNEL_VERSION(5,13,19)
+	mutex_lock(&td->kernel_disk->open_mutex);
+#endif
 	if(atomic_read(&td->refcount) > 0)
-		return -EBUSY;
-
-	if(td->block_device)
 	{
-#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,14,21)
-		bdput(td->block_device);
+#if LINUX_VERSION_CODE > KERNEL_VERSION(5,13,19)
+		mutex_unlock(&td->kernel_disk->open_mutex);
+#endif
+		return -EBUSY;
+	}
+	td->deleting = true;
+#if LINUX_VERSION_CODE > KERNEL_VERSION(5,13,19)
+	mutex_unlock(&td->kernel_disk->open_mutex);
 #endif
 
-		invalidate_bdev(td->block_device);
-	}
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5,14,21)
+	if(td->block_device)bdput(td->block_device);
+#endif
 
-	if(td->internal_devices_count)
-		td_stop_worker_thread(td);
+	//Removes the tDisk from the system. Requests which are still in
+	//flight are finished by the worker thread before it returns.
+	del_gendisk(td->kernel_disk);
+
+#if LINUX_VERSION_CODE > KERNEL_VERSION(3,19,0) && LINUX_VERSION_CODE <= KERNEL_VERSION(5,13,19)
+	blk_cleanup_queue(td->queue);
+#endif
+
+	//The worker is started when the tDisk is created, so it must always be stopped
+	td_stop_worker_thread(td);
 
 	//Write header and indices to all files
+	td_write_all_headers(td);
+
 	for(i = 1; i <= td->internal_devices_count; ++i)
 	{
 		struct file *file = td->internal_devices[i-1].file;
 
-		struct tdisk_header header = {
-			.disk_index = i,
-			.performance = td->internal_devices[i-1].performance,
-			.blocksize = td->blocksize,
-			.size_blocks = td->size_blocks,
-			.current_max_sectors = td->max_sectors
-		};
-		gfp_t gfp = td->internal_devices[i-1].old_gfp_mask;
-
-		//Write current performance and index values to file
-		td_write_header(&td->internal_devices[i-1], &header);
-		td_write_all_indices(td, &td->internal_devices[i-1]);
-
 		if(file)
 		{
-			mapping_set_gfp_mask(file->f_mapping, gfp);
-
+			mapping_set_gfp_mask(file->f_mapping, td->internal_devices[i-1].old_gfp_mask);
 			fput(file);
 		}
 	}
 
 	printk(KERN_DEBUG "tDisk: disk %d removed\n", td->number);
 
-	idr_remove(&td_index_idr, td->number);
-
-#if LINUX_VERSION_CODE > KERNEL_VERSION(3,19,0) && LINUX_VERSION_CODE <= KERNEL_VERSION(5,13,19)
-	blk_cleanup_queue(td->queue);
-	printk(KERN_DEBUG "tDisk: queue cleared\n");
-#endif
-
-	del_gendisk(td->kernel_disk);
+	idr_remove(&td_index_idr, (unsigned long)td->number);
 
 	//The queue lives as long as the disk, so the disk must be
 	//released before the tag set is freed
@@ -3114,7 +2964,8 @@ int tdisk_remove(struct tdisk *td)
 
 	blk_mq_free_tag_set(&td->tag_set);
 
-	vfree(td->sorted_sectors);
+	vfree(td->opt_dev);
+	kfree(td->opt);
 	vfree(td->indices);
 	kfree(td);
 
@@ -3135,7 +2986,7 @@ int tdisk_lookup(struct tdisk **t, int i)
 	if(i >= 0)
 	{
 		//lookup and return a specific i
-		td = idr_find(&td_index_idr, i);
+		td = idr_find(&td_index_idr, (unsigned long)i);
 		if(td)
 		{
 			*t = td;

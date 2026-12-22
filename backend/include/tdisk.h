@@ -209,12 +209,15 @@ int tdisk_get_blocksize(const char *device, uint32_t *out);
 int tdisk_get_sector_index(const char *device, uint64_t logical_sector, struct f_sector_index *out);
 
 /**
-  * Returns infomration about all sector indices
+  * Returns information about all sector indices
   * @param device The tDisk to get all sector incides from
-  * @param out An array of f_sector_info to store the infomration
-  * @param size The size of the array
+  * @param out Set to an array of f_sector_info which is allocated with
+  *            malloc and must be freed by the caller (NULL on error)
+  * @param size Set to the amount of entries in the array
+  * access_sorted_index is the position of the sector if all sectors were
+  * sorted by access count (cache sectors first, unmapped sectors last).
  **/
-int tdisk_get_all_sector_indices(const char *device, struct f_sector_info *out, uint64_t size);
+int tdisk_get_all_sector_indices(const char *device, struct f_sector_info **out, uint64_t *size);
 
 /**
   * Resets the access count of all sectors

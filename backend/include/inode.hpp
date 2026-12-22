@@ -58,7 +58,7 @@ public:
 	{
 		std::vector<unsigned long long> ret;
 		getDataBlocks(ret);
-		return std::move(ret);
+		return ret;
 	}
 
 	/**
@@ -85,7 +85,7 @@ public:
 	{
 		std::vector<std::unique_ptr<Inode> > ret;
 		getContent(ret);
-		return std::move(ret);
+		return ret;
 	}
 
 	/**

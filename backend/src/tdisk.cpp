@@ -5,6 +5,8 @@
   *
  **/
 
+#include <cstdlib>
+#include <cstdint>
 #include <tdisk.hpp>
 
 using std::make_pair;
@@ -270,28 +272,32 @@ f_sector_index tDisk::getSectorIndex(unsigned long long logicalSector) const
 	}
 
 	online = true;
-	return std::move(index);
+	return index;
 }
 
 vector<f_sector_info> tDisk::getAllSectorIndices() const
 {
-	unsigned long long max_sectors = getMaxSectors();
+	c::f_sector_info *data = nullptr;
+	uint64_t count = 0;
 
 	performance::start("getAllSectorIndices");
-	vector<f_sector_info> indices((std::size_t)max_sectors);
-	int ret = c::tdisk_get_all_sector_indices(name.c_str(), &indices[0], max_sectors);
+	int ret = c::tdisk_get_all_sector_indices(name.c_str(), &data, &count);
 	performance::stop("getAllSectorIndices");
+
+	vector<f_sector_info> indices;
+	if(data)indices.assign(data, data + count);
+	free(data);
 
 	try {
 		handleError(ret);
 	} catch (const tDiskOfflineException &e) {
-		throw tDiskOfflineException("Can't all sector indices for tDisk ", name, ": ", e.what());
+		throw tDiskOfflineException("Can't get all sector indices for tDisk ", name, ": ", e.what());
 	} catch (const tDiskException &e) {
-		throw tDiskException("Can't all sector indices for tDisk ", name, ": ", e.what());
+		throw tDiskException("Can't get all sector indices for tDisk ", name, ": ", e.what());
 	}
 
 	online = true;
-	return std::move(indices);
+	return indices;
 }
 
 void tDisk::clearAccessCount()
@@ -340,7 +346,7 @@ f_internal_device_info tDisk::getDeviceInfo(unsigned int device) const
 	}
 
 	online = true;
-	return std::move(info);
+	return info;
 }
 
 f_tdisk_debug_info tDisk::getDebugInfo(uint64_t currentId) const
@@ -357,7 +363,7 @@ f_tdisk_debug_info tDisk::getDebugInfo(uint64_t currentId) const
 	}
 
 	online = true;
-	return std::move(info);
+	return info;
 }
 
 vector<FileAssignment> tDisk::getFilesOnDevice(unsigned int device, bool getPercentages, bool filesOnly)
@@ -381,7 +387,7 @@ vector<FileAssignment> tDisk::getFilesOnDevice(unsigned int device, bool getPerc
 	});
 	performance::stop("sortFiles");
 
-	return std::move(files);
+	return files;
 }
 
 tDiskPerformanceImprovement tDisk::getPerformanceImprovement(std::size_t amountFiles)
@@ -429,25 +435,12 @@ tDiskPerformanceImprovement tDisk::getPerformanceImprovement(std::size_t amountF
 		p.addFile(f.filename, (double)(f.percentage * performanceDifference));
 	}
 
-	return std::move(p);
+	return p;
 }
 
 vector<double> tDisk::getInternalDeviceUsage() const
 {
-	unsigned long long max_sectors = getMaxSectors();
-
-	performance::start("getAllSectorIndices");
-	vector<f_sector_info> indices((std::size_t)max_sectors);
-	int ret = c::tdisk_get_all_sector_indices(name.c_str(), &indices[0], max_sectors);
-	performance::stop("getAllSectorIndices");
-
-	try {
-		handleError(ret);
-	} catch (const tDiskOfflineException &e) {
-		throw tDiskOfflineException("Can't all sector indices for tDisk ", name, ": ", e.what());
-	} catch (const tDiskException &e) {
-		throw tDiskException("Can't all sector indices for tDisk ", name, ": ", e.what());
-	}
+	vector<f_sector_info> indices = getAllSectorIndices();
 
 	vector<double> percent;
 	vector<unsigned long long> totalSectors;
@@ -472,7 +465,7 @@ vector<double> tDisk::getInternalDeviceUsage() const
 	}
 
 	online = true;
-	return std::move(percent);
+	return percent;
 }
 
 template <> void td::createResultString(ostream &ss, const f_sector_index &index, unsigned int hierarchy, const utils::ci_string &outputFormat)

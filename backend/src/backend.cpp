@@ -5,6 +5,7 @@
   *
  **/
 
+#include <cstdint>
 #include <algorithm>
 #include <iostream>
 #include <typeinfo>
@@ -76,7 +77,7 @@ BackendResult td::get_tDisks(const vector<string> &/*args*/, Options &options)
 	}
 
 	r.result(tdisks, options.getOptionValue("output-format"));
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_tDisk(const vector<string> &args, Options &options)
@@ -85,7 +86,7 @@ BackendResult td::get_tDisk(const vector<string> &args, Options &options)
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"get_tDisk\" needs the device to get information for");
-		return std::move(r);
+		return r;
 	}
 
 	tDisk d;
@@ -123,11 +124,11 @@ BackendResult td::get_tDisk(const vector<string> &args, Options &options)
 	{
 		//tDisk was neither found by driver nor by configfile
 		r.error(BackendResultType::general, utils::concat("tDisk ",args[0]," does not exist"));
-		return std::move(r);
+		return r;
 	}
 
 	r.result(d, options.getOptionValue("output-format"));
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_devices(const vector<string> &/*args*/, Options &options)
@@ -142,7 +143,7 @@ BackendResult td::get_devices(const vector<string> &/*args*/, Options &options)
 	}
 
 	r.result(devices, options.getOptionValue("output-format"));
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::create_tDisk(const vector<string> &args, Options &options)
@@ -151,7 +152,7 @@ BackendResult td::create_tDisk(const vector<string> &args, Options &options)
 	if(args.size() < 2)
 	{
 		r.error(BackendResultType::general, "\"create\" needs the desired blocksize (e.g. 16384) and at least one device");
-		return std::move(r);
+		return r;
 	}
 
 	//First, read minornumber and blocksize
@@ -162,7 +163,7 @@ BackendResult td::create_tDisk(const vector<string> &args, Options &options)
 	if(!utils::convertTo(args[0], blocksize))
 	{
 		r.error(BackendResultType::general, utils::concat("Invalid blocksize ", args[0]));
-		return std::move(r);
+		return r;
 	}
 
 	int number = -1;
@@ -175,7 +176,7 @@ BackendResult td::create_tDisk(const vector<string> &args, Options &options)
 		if(args.size() == devicesIndex)
 		{
 			r.error(BackendResultType::general, utils::concat("\"create\" needs the minornumber, desired blocksize (e.g. 16384) and at least one device"));
-			return std::move(r);
+			return r;
 		}
 	}
 	else number = -1;
@@ -244,7 +245,7 @@ BackendResult td::create_tDisk(const vector<string> &args, Options &options)
 	}
 
 	r.result(number, options.getOptionValue("output-format"));
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::add_tDisk(const vector<string> &args, Options &options)
@@ -253,7 +254,7 @@ BackendResult td::add_tDisk(const vector<string> &args, Options &options)
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"add\" needs the desired blocksize (e.g. 16384)");
-		return std::move(r);
+		return r;
 	}
 
 	//Read minornumber and blocksize first
@@ -265,13 +266,13 @@ BackendResult td::add_tDisk(const vector<string> &args, Options &options)
 		if(!utils::convertTo(args[0], number))
 		{
 			r.error(BackendResultType::general, utils::concat("Invalid minor number ", args[0]));
-			return std::move(r);
+			return r;
 		}
 
 		if(!utils::convertTo(args[1], blocksize))
 		{
 			r.error(BackendResultType::general, utils::concat("Invalid blocksize ", args[1]));
-			return std::move(r);
+			return r;
 		}
 	}
 	else
@@ -279,7 +280,7 @@ BackendResult td::add_tDisk(const vector<string> &args, Options &options)
 		if(!utils::convertTo(args[0], blocksize))
 		{
 			r.error(BackendResultType::general, utils::concat("Invalid blocksize ", args[0]));
-			return std::move(r);
+			return r;
 		}
 	}
 
@@ -344,7 +345,7 @@ BackendResult td::add_tDisk(const vector<string> &args, Options &options)
 	}
 
 	r.message(BackendResultType::general, concat("Device ", disk.getName(), " opened"));
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::remove_tDisk(const vector<string> &args, Options &options)
@@ -353,7 +354,7 @@ BackendResult td::remove_tDisk(const vector<string> &args, Options &options)
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"remove\" needs the device to be removed");
-		return std::move(r);
+		return r;
 	}
 
 	tDisk d = tDisk::get(args[0]);
@@ -390,7 +391,7 @@ BackendResult td::remove_tDisk(const vector<string> &args, Options &options)
 	}
 
 	r.message(BackendResultType::general, concat("tDisk ", d.getName(), " removed"));
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::remove_disk(const vector<string> &args, Options &options)
@@ -399,14 +400,14 @@ BackendResult td::remove_disk(const vector<string> &args, Options &options)
 	if(args.size() < 2)
 	{
 		r.error(BackendResultType::general, "\"remove_disk\" needs the tDisk and the device to remove");
-		return std::move(r);
+		return r;
 	}
 
 	unsigned int disk;
 	if(!utils::convertTo(args[1], disk))
 	{
 		r.error(BackendResultType::general, utils::concat(args[1]," is not a valid id for an internal device"));
-		return std::move(r);
+		return r;
 	}
 
 	tDisk d = tDisk::get(args[0]);
@@ -462,7 +463,7 @@ BackendResult td::remove_disk(const vector<string> &args, Options &options)
 		r.error(BackendResultType::driver, e.what());
 	}
 
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::add_disk(const vector<string> &args, Options &options)
@@ -471,7 +472,7 @@ BackendResult td::add_disk(const vector<string> &args, Options &options)
 	if(args.size() < 2)
 	{
 		r.error(BackendResultType::general, "\"add_disk\" needs the tDisk and at least one file to add");
-		return std::move(r);
+		return r;
 	}
 
 	vector<string> results;
@@ -517,7 +518,7 @@ BackendResult td::add_disk(const vector<string> &args, Options &options)
 		}
 	}
 
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_max_sectors(const vector<string> &args, Options &options)
@@ -526,7 +527,7 @@ BackendResult td::get_max_sectors(const vector<string> &args, Options &options)
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"get_max_sectors\" needs the td device");
-		return std::move(r);
+		return r;
 	}
 
 	unsigned long long maxSectors = 0;
@@ -539,7 +540,7 @@ BackendResult td::get_max_sectors(const vector<string> &args, Options &options)
 		r.error(BackendResultType::driver, e.what());
 	}
 
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_size_bytes(const vector<string> &args, Options &options)
@@ -548,7 +549,7 @@ BackendResult td::get_size_bytes(const vector<string> &args, Options &options)
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"get_max_sectors\" needs the td device");
-		return std::move(r);
+		return r;
 	}
 
 	unsigned long long size = 0;
@@ -561,7 +562,7 @@ BackendResult td::get_size_bytes(const vector<string> &args, Options &options)
 		r.error(BackendResultType::driver, e.what());
 	}
 
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_sector_index(const vector<string> &args, Options &options)
@@ -570,7 +571,7 @@ BackendResult td::get_sector_index(const vector<string> &args, Options &options)
 	if(args.size() < 2)
 	{
 		r.error(BackendResultType::general, "\"get_sector_index\" needs the td device and the sector index to retrieve");
-		return std::move(r);
+		return r;
 	}
 
 	//Read requested logical sector
@@ -578,7 +579,7 @@ BackendResult td::get_sector_index(const vector<string> &args, Options &options)
 	if(!utils::convertTo(args[1], logicalSector))
 	{
 		r.error(BackendResultType::general, utils::concat(args[1], " is not a valid number"));
-		return std::move(r);
+		return r;
 	}
 	
 	try {
@@ -589,7 +590,7 @@ BackendResult td::get_sector_index(const vector<string> &args, Options &options)
 		r.error(BackendResultType::driver, e.what());
 	}
 
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_all_sector_indices(const vector<string> &args, Options &options)
@@ -598,7 +599,7 @@ BackendResult td::get_all_sector_indices(const vector<string> &args, Options &op
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"get_all_sector_indices\" needs the td device");
-		return std::move(r);
+		return r;
 	}
 
 	vector<f_sector_info> sectorIndices;
@@ -614,7 +615,7 @@ BackendResult td::get_all_sector_indices(const vector<string> &args, Options &op
 		r.error(BackendResultType::driver, e.what());
 	}
 	
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::clear_access_count(const vector<string> &args, Options &/*options*/)
@@ -623,7 +624,7 @@ BackendResult td::clear_access_count(const vector<string> &args, Options &/*opti
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"clear_access_count\" needs the td device\n");
-		return std::move(r);
+		return r;
 	}
 
 	try {
@@ -635,7 +636,7 @@ BackendResult td::clear_access_count(const vector<string> &args, Options &/*opti
 		r.error(BackendResultType::driver, e.what());
 	}
 	
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_internal_devices_count(const vector<string> &args, Options &options)
@@ -644,7 +645,7 @@ BackendResult td::get_internal_devices_count(const vector<string> &args, Options
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"get_internal_device_count\" needs the td device\n");
-		return std::move(r);
+		return r;
 	}
 
 	try {
@@ -656,7 +657,7 @@ BackendResult td::get_internal_devices_count(const vector<string> &args, Options
 		r.error(BackendResultType::driver, e.what());
 	}
 	
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_device_info(const vector<string> &args, Options &options)
@@ -665,7 +666,7 @@ BackendResult td::get_device_info(const vector<string> &args, Options &options)
 	if(args.size() < 2)
 	{
 		r.error(BackendResultType::general, "\"get_device_info\" needs the td device and the device to retrieve infos for\n");
-		return std::move(r);
+		return r;
 	}
 
 	//Read requested device id first
@@ -673,7 +674,7 @@ BackendResult td::get_device_info(const vector<string> &args, Options &options)
 	if(!utils::convertTo(args[1], device))
 	{
 		r.error(BackendResultType::general, utils::concat("Invalid number ", args[1], " for device index"));
-		return std::move(r);
+		return r;
 	}
 
 	try {
@@ -685,7 +686,7 @@ BackendResult td::get_device_info(const vector<string> &args, Options &options)
 		r.error(BackendResultType::driver, e.what());
 	}
 	
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_debug_info(const vector<string> &args, Options &options)
@@ -694,7 +695,7 @@ BackendResult td::get_debug_info(const vector<string> &args, Options &options)
 	if(args.size() < 1)
 	{
 		r.error(BackendResultType::general, "\"get_device_info\" needs the td device and and optional info id\n");
-		return std::move(r);
+		return r;
 	}
 
 	uint64_t id = 0;
@@ -704,7 +705,7 @@ BackendResult td::get_debug_info(const vector<string> &args, Options &options)
 		if(!utils::convertTo(args[1], id))
 		{
 			r.error(BackendResultType::general, utils::concat("Invalid number ", args[1], " for debug id"));
-			return std::move(r);
+			return r;
 		}
 	}
 
@@ -717,7 +718,7 @@ BackendResult td::get_debug_info(const vector<string> &args, Options &options)
 		r.error(BackendResultType::driver, e.what());
 	}
 	
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::load_config_file(const vector<string> &args, Options &options)
@@ -726,7 +727,7 @@ BackendResult td::load_config_file(const vector<string> &args, Options &options)
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"load_config_file\" needs at least one config file to load\n");
-		return std::move(r);
+		return r;
 	}
 
 	try {
@@ -753,7 +754,7 @@ BackendResult td::load_config_file(const vector<string> &args, Options &options)
 			try {
 				tDisk disk = tDisk::create(config.minornumber, config.blocksize, config.percentCache);
 
-				for(const string device : config.devices)
+				for(const string &device : config.devices)
 					disk.addDisk(device, false);
 
 				loadedCfg.addDevice(config);
@@ -767,7 +768,7 @@ BackendResult td::load_config_file(const vector<string> &args, Options &options)
 		r.error(BackendResultType::configfile, e.what());
 	}
 	
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_device_advice(const vector<string> &args, Options &options)
@@ -781,7 +782,7 @@ BackendResult td::get_device_advice(const vector<string> &args, Options &options
 		r.error(BackendResultType::general, e.what());
 	}
 	
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_files_at(const std::vector<std::string> & args, Options &options)
@@ -790,7 +791,7 @@ BackendResult td::get_files_at(const std::vector<std::string> & args, Options &o
 	if(args.size() < 3)
 	{
 		r.error(BackendResultType::general, "\"get_files_at\" needs the disk, start and end\n");
-		return std::move(r);
+		return r;
 	}
 
 	const string &path = args[0];
@@ -799,14 +800,14 @@ BackendResult td::get_files_at(const std::vector<std::string> & args, Options &o
 	if(!utils::convertTo(args[1], start))
 	{
 		r.error(BackendResultType::general, utils::concat(args[1]," is not a valid number for start"));
-		return std::move(r);
+		return r;
 	}
 
 	uint64_t end;
 	if(!utils::convertTo(args[2], end))
 	{
 		r.error(BackendResultType::general, utils::concat(args[2]," is not a valid number for end"));
-		return std::move(r);
+		return r;
 	}
 
 	vector<FileAssignment> files = fs::getFilesOnDisk(path, { { start, end } }, false, true);
@@ -815,7 +816,7 @@ BackendResult td::get_files_at(const std::vector<std::string> & args, Options &o
 	r.result(files, options.getOptionValue("output-format"));
 	performance::stop("r.result");
 
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_files_on_disk(const vector<string> &args, Options &options)
@@ -824,14 +825,14 @@ BackendResult td::get_files_on_disk(const vector<string> &args, Options &options
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"get_files_on_disk\" needs the td device and the internal device");
-		return std::move(r);
+		return r;
 	}
 
 	unsigned int device;;
 	if(!utils::convertTo(args[1], device))
 	{
 		r.error(BackendResultType::general, utils::concat(args[1]," is not a valid number for an internal device"));
-		return std::move(r);
+		return r;
 	}
 
 	try {
@@ -842,7 +843,7 @@ BackendResult td::get_files_on_disk(const vector<string> &args, Options &options
 		r.error(BackendResultType::driver, e.what());
 	}
 	
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::tdisk_post_create(const vector<string> &args, Options &options)
@@ -851,7 +852,7 @@ BackendResult td::tdisk_post_create(const vector<string> &args, Options &options
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"tdisk_post_create\" needs the td device");
-		return std::move(r);
+		return r;
 	}
 
 	tDisk d;
@@ -860,7 +861,7 @@ BackendResult td::tdisk_post_create(const vector<string> &args, Options &options
 		d = tDisk::get(args[0]);
 	} catch (const tDiskException &e) {
 		r.error(BackendResultType::driver, e.what());
-		return std::move(r);
+		return r;
 	}
 
 	shell::ShellResult result = shell::execute(shell::tDiskPostCreateCommand, d.getPath());
@@ -868,19 +869,19 @@ BackendResult td::tdisk_post_create(const vector<string> &args, Options &options
 	if(result.empty())
 	{
 		r.error(BackendResultType::driver, "Shell command tDiskPostCreate didn't report any output. Unknown error");
-		return std::move(r);
+		return r;
 	}
 
 	string path = result.get<shell::path>();
 	if(!utils::folderExists(path))
 	{
 		r.error(BackendResultType::driver, utils::concat("Shell command tDiskPostCreate error: ",result.getMessage()));
-		return std::move(r);
+		return r;
 	}
 
 	r.result(path, options.getOptionValue("output-format"));
 	
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::tdisk_pre_remove(const vector<string> &args, Options &/*options*/)
@@ -889,7 +890,7 @@ BackendResult td::tdisk_pre_remove(const vector<string> &args, Options &/*option
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"tdisk_pre_remove\" needs the td device");
-		return std::move(r);
+		return r;
 	}
 
 	tDisk d;
@@ -898,7 +899,7 @@ BackendResult td::tdisk_pre_remove(const vector<string> &args, Options &/*option
 		d = tDisk::get(args[0]);
 	} catch (const tDiskException &e) {
 		r.error(BackendResultType::driver, e.what());
-		return std::move(r);
+		return r;
 	}
 
 	shell::ShellResult result = shell::execute(shell::tDiskPreRemoveCommand, d.getPath());
@@ -908,7 +909,7 @@ BackendResult td::tdisk_pre_remove(const vector<string> &args, Options &/*option
 		r.message(BackendResultType::general, result.getMessage());
 	}
 
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::performance_improvement(const vector<string> &args, Options &options)
@@ -917,7 +918,7 @@ BackendResult td::performance_improvement(const vector<string> &args, Options &o
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"performance_improvement\" needs the td device");
-		return std::move(r);
+		return r;
 	}
 
 	try {
@@ -928,7 +929,7 @@ BackendResult td::performance_improvement(const vector<string> &args, Options &o
 		r.error(BackendResultType::driver, e.what());
 	}
 	
-	return std::move(r);
+	return r;
 }
 
 BackendResult td::get_internal_device_usage(const vector<string> &args, Options &options)
@@ -937,7 +938,7 @@ BackendResult td::get_internal_device_usage(const vector<string> &args, Options 
 	if(args.empty())
 	{
 		r.error(BackendResultType::general, "\"get_internal_device_usage\" needs the td device");
-		return std::move(r);
+		return r;
 	}
 
 	try {
@@ -948,5 +949,5 @@ BackendResult td::get_internal_device_usage(const vector<string> &args, Options 
 		r.error(BackendResultType::driver, e.what());
 	}
 	
-	return std::move(r);
+	return r;
 }

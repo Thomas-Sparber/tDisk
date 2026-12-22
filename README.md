@@ -51,31 +51,89 @@ tDisk keeps some free space on the fastest device (the cache reserve,
 during idle time, so there is always fast free space for new writes.
 
 ## Plugins
-Plugins are userspace programs that act like a device. They talk to the
-kernel module via generic netlink, so a plugin can be anything that can
-store data. Two plugins are included:
+Plugins are userspace programs that act like a device, so a plugin can be
+anything that can store data. A plugin is a block device `/dev/ublkbN`
+(ublk, Linux >= 6.0, module `ublk_drv`) and is added to a tDisk like any
+other disk, by its name:
+
+    sudo modprobe ublk_drv
+    sudo backend/plugins/filedisk/filedisk myplugin /path/to/file &
+    sudo backend/tdisk add_disk /dev/td0 myplugin
+
+The plugin creates the symlink `/run/tdisk/plugins/<name>` to its block
+device, which the backend uses to find it. Included plugins:
  - **blackhole**: discards writes and returns zeros. Useful to measure the
    overhead of the plugin path. The size can be given as argument, e.g.
    `./blackhole 68719476736` for 64 GiB.
- - **dropbox**: stores the data in a Dropbox account (you need to add your
-   consumer key and secret in `dropbox.cpp`). Combined with a local disk
-   for the hot data (e.g. the filesystem metadata), this gave a usable
-   tDisk with a capacity of 1 EB :-)
+ - **filedisk**: stores the data in a file, optionally with an artificial
+   delay to simulate a slow device: `./filedisk <name> <file> [delay in us]`.
+ - **dropbox**: stores the data in a Dropbox account. Combined with a local
+   disk for the hot data (e.g. the filesystem metadata), this gave a usable
+   tDisk with a capacity of 1 EB :-) The credentials and settings are read
+   from `/etc/tdisk/dropbox.conf` (or the file given as argument), see
+   `backend/plugins/dropbox/dropbox.conf.example`. The file must be readable
+   by its owner only. Note: the plugin still uses the Dropbox API v1, which
+   Dropbox has switched off, so it needs to be ported to the API v2 to work
+   again.
 
-Note that the mapping table is kept in RAM (about 50 bytes per block, e.g. 50 MiB for 1 TiB with 1 MiB blocks), so
-choose the blocksize according to the total size.
+For kernels without ublk, the old netlink interface is still there: build
+the module with `make -C kernel_module TD_CONFIG=-DTD_NETLINK` and start the
+plugins with `TDISK_PLUGIN_TRANSPORT=netlink`.
+
+Note that the mapping table is kept in RAM (about 6 bytes per block, e.g.
+6 MiB for 1 TiB with 1 MiB blocks), so choose the blocksize according to the
+total size.
+
+## Direct I/O
+With the module parameter `direct_io=Y`, block devices are accessed without
+their own page cache. The data is then cached only once (by the page cache
+of the tDisk) and a write is on the device when the request is finished.
+This is also needed for a meaningful `MEASURE_PERFORMANCE`, which otherwise
+measures the page cache. It is off by default, because it is currently about
+10 times slower: the requests are handled synchronously segment by segment,
+and without the page cache of the devices nothing merges or reads ahead.
+Files always use buffered I/O.
+
+## Tuning
+Module parameters in `/sys/module/tdisk/parameters/`:
+ - `hysteresis` (default 4): sectors are only moved if their access counts
+   differ by more than this value. Prevents moving data around because of
+   small random differences.
+ - `direct_io` (default N): see above. Used for devices added afterwards.
+ - `features` (read only): the features the module was built with (see
+   `kernel_module/include/tdisk/config.h`).
 
 # Building
 
 The kernel module was originally written for Linux 3.19 - 4.8 and has been
 ported to current kernels (tested on Debian 13 with 6.12). Older kernels are
-not tested anymore. The userspace backend needs:
+not tested anymore. Without plugins, tDisk only needs files and block
+devices, so it doesn't depend on new kernel features. The userspace backend
+and the plugins need:
 
     build-essential linux-headers-$(uname -r) libext2fs-dev libparted-dev
-    libnl-3-dev libnl-genl-3-dev libcurl4-openssl-dev libjsoncpp-dev
+    libnl-3-dev libnl-genl-3-dev libcurl4-openssl-dev libjsoncpp-dev liburing-dev
 
 Then run `make` in the root folder. It builds the kernel module and the
 backend.
+
+## Secure Boot
+With Secure Boot the kernel only loads signed modules. `make` signs
+`tdisk.ko` automatically if a key is found in `/var/lib/tdisk-signing`
+(other keys: `make TD_SIGN_KEY=... TD_SIGN_CERT=...`). To create a key and
+register it as Machine Owner Key (MOK), once per machine:
+
+    sudo mkdir -p /var/lib/tdisk-signing
+    sudo openssl req -new -x509 -newkey rsa:2048 -nodes -days 36500 -sha256 \
+        -subj "/CN=tDisk module signing key/" \
+        -keyout /var/lib/tdisk-signing/MOK.priv -outform DER -out /var/lib/tdisk-signing/MOK.der
+    sudo chgrp -R "$(id -gn)" /var/lib/tdisk-signing
+    sudo chmod 750 /var/lib/tdisk-signing; sudo chmod 640 /var/lib/tdisk-signing/MOK.priv
+    sudo mokutil --import /var/lib/tdisk-signing/MOK.der   # asks for a one-time password
+
+Then reboot. The "MOK Manager" appears on the console: choose "Enroll MOK",
+"Continue", "Yes" and enter the password. The private key allows to load
+modules into this kernel, so keep it readable for trusted users only.
 
 # Usage
 
@@ -120,7 +178,7 @@ plugins). They only use temporary files and loop devices:
 
     sudo tests/run_all.sh
 
-See [tests/README.md](tests/README.md) for details.
+See [tests/README.md](tests/README.md) for details and [benchmarks.md](benchmarks.md) for the results of the benchmark.
 
 # Backend commands
 

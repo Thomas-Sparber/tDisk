@@ -10,8 +10,7 @@
 
 #include <tdisk/config.h>
 
-#pragma GCC system_header
-#include <linux/miscdevice.h>
+#include "kernel_headers.h"
 
 /**
   * Registers the td-control device

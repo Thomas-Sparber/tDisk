@@ -16,7 +16,12 @@ class Dropbox
 {
 
 public:
-	Dropbox(const std::string &accessToken="");
+	/**
+	  * Connects to Dropbox with the key and secret of the Dropbox app.
+	  * If accessToken is empty, the user is asked for an authorization
+	  * and the token is printed.
+	 **/
+	Dropbox(const std::string &consumerKey, const std::string &consumerSecret, const std::string &accessToken="");
 
 	bool isAuthenticated() const
 	{

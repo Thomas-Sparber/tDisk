@@ -8,6 +8,7 @@
 #ifndef CONVERT_HPP
 #define CONVERT_HPP
 
+#include <cstdint>
 #include <string>
 
 #include <ci_string.hpp>

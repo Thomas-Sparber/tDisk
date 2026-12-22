@@ -1,6 +1,7 @@
 #ifndef JSONUTILS_HPP
 #define JSONUTILS_HPP
 
+#include <cstdint>
 #include <dropboxexception.hpp>
 
 namespace td

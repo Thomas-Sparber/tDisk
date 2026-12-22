@@ -79,5 +79,5 @@ ShellResult shell::execute_internal(const ShellCommand &command, const string &a
 		ret.addResult(std::move(o));
 	}
 
-	return std::move(ret);
+	return ret;
 }

@@ -11,11 +11,7 @@
 #include <tdisk/config.h>
 #include <tdisk/interface.h>
 
-#pragma GCC system_header
-#include <linux/jiffies.h>
-#include <linux/spinlock.h>
-#include <linux/string.h>
-#include <linux/types.h>
+#include "kernel_headers.h"
 
 #define AMOUNT_MEASURE_POINTS 10
 

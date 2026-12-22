@@ -4,6 +4,8 @@
 #include <iostream>
 
 #include <dropbox.hpp>
+#include <dropboxconfig.hpp>
+#include <dropboxconfig.hpp>
 #include <historybuffer.hpp>
 #include <plugin.hpp>
 
@@ -14,9 +16,7 @@ class DropboxTDisk : public Plugin, protected Dropbox
 {
 
 public:
-	DropboxTDisk(const std::string &tDiskPath, unsigned int blocksize, unsigned long long size, unsigned int maxHistoryBuffer=10);
-
-	DropboxTDisk(const std::string &accessToken, const std::string &tDiskPath, unsigned int blocksize, unsigned long long size, unsigned int maxHistoryBuffer=10);
+	explicit DropboxTDisk(const DropboxConfig &config);
 
 	virtual bool read(unsigned long long offset, char *data, std::size_t length) const;
 
@@ -24,7 +24,6 @@ public:
 
 	virtual unsigned long long getSize() const
 	{
-		std::cout<<"Size request: "<<size<<std::endl;
 		return size;
 	}
 

@@ -689,6 +689,61 @@ BackendResult td::get_device_info(const vector<string> &args, Options &options)
 	return r;
 }
 
+BackendResult td::parity_status(const vector<string> &args, Options &options)
+{
+	BackendResult r;
+	if(args.empty())
+	{
+		r.error(BackendResultType::general, "\"parity_status\" needs the td device");
+		return r;
+	}
+
+	try {
+		tDisk d = tDisk::get(args[0]);
+		f_parity_info info = d.getParityStatus();
+
+		r.result(info, options.getOptionValue("output-format"));
+	} catch (const tDiskException &e) {
+		r.error(BackendResultType::driver, e.what());
+	}
+
+	return r;
+}
+
+BackendResult td::set_parity(const vector<string> &args, Options &options)
+{
+	BackendResult r;
+	(void)options;
+	if(args.size() < 2)
+	{
+		r.error(BackendResultType::general, "\"set_parity\" needs the td device and the amount of parity blocks (0, 1 or 2). The maximum stripe width is optional");
+		return r;
+	}
+
+	unsigned int parity;
+	unsigned int width = 0;
+	if(!utils::convertTo(args[1], parity))
+	{
+		r.error(BackendResultType::general, utils::concat(args[1], " is not a valid amount of parity blocks"));
+		return r;
+	}
+	if(args.size() > 2 && !utils::convertTo(args[2], width))
+	{
+		r.error(BackendResultType::general, utils::concat(args[2], " is not a valid stripe width"));
+		return r;
+	}
+
+	try {
+		tDisk d = tDisk::get(args[0]);
+		d.setParity(parity, width);
+		r.message(BackendResultType::driver, concat("Successfully set the parity to ", parity));
+	} catch (const tDiskException &e) {
+		r.error(BackendResultType::driver, e.what());
+	}
+
+	return r;
+}
+
 BackendResult td::get_debug_info(const vector<string> &args, Options &options)
 {
 	BackendResult r;

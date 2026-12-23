@@ -133,6 +133,20 @@ struct td_opt_state
 	/** Candidates, one entry per rank. Must hold "devices" entries **/
 	struct td_opt_device *dev;
 
+	/**
+	  * Optional: the blocks of the logical sectors a and b are only exchanged
+	  * if swap_ok returns true (e.g. the members of a parity stripe must
+	  * stay on different disks). Set by the caller
+	 **/
+	bool (*swap_ok)(const void *ctx, uint64_t a, uint64_t b);
+	const void *swap_ctx;
+	/**
+	  * Optional: logical sectors >= cache_end (and >= size_blocks) are no
+	  * cache sectors but free space which is reserved (e.g. for the parity).
+	  * They are treated like sectors which were never accessed. 0 = all
+	  * sectors >= size_blocks are cache sectors. Set by the caller
+	 **/
+	uint64_t cache_end;
 	/** Next logical sector to scan, scanning is true while a scan is ongoing **/
 	uint64_t cursor;
 	bool scanning;
@@ -166,6 +180,18 @@ static inline uint8_t td_opt_prio(const struct sector_index *s, uint64_t logical
 	return (uint8_t)(count ? count + 1 : 0);
 }
 
+/** Key of a sector, taking the reserved sectors into account (see cache_end) **/
+static inline uint8_t td_opt_key_st(const struct td_opt_state *st, const struct sector_index *s, uint64_t logical, uint64_t size_blocks)
+{
+	if(st->cache_end && logical >= size_blocks && logical >= st->cache_end)return 0;
+	return td_opt_key(s, logical, size_blocks);
+}
+/** Priority of a sector, taking the reserved sectors into account (see cache_end) **/
+static inline uint8_t td_opt_prio_st(const struct td_opt_state *st, const struct sector_index *s, uint64_t logical, uint64_t size_blocks)
+{
+	if(st->cache_end && logical >= size_blocks && logical >= st->cache_end)return 0;
+	return td_opt_prio(s, logical, size_blocks);
+}
 /**
   * Starts a new round. st->perf[i] must contain the performance value of
   * disk i+1 (lower = faster). dev must have room for "devices" entries.
@@ -264,8 +290,8 @@ static inline bool td_opt_scan(struct td_opt_state *st, const struct sector_inde
 
 		rank = st->rank[e->disk];
 		d = &st->dev[rank];
-		key = td_opt_key(e, s, size_blocks);
-		prio = td_opt_prio(e, s, size_blocks);
+		key = td_opt_key_st(st, e, s, size_blocks);
+		prio = td_opt_prio_st(st, e, s, size_blocks);
 
 		//Candidates for faster devices are only interesting on devices which are
 		//not the fastest. Sectors which were not accessed (prio 0) are never moved up.
@@ -373,6 +399,7 @@ static inline unsigned int td_opt_plan(struct td_opt_state *st, const struct sec
 			{
 				struct td_opt_candidate *c = &l->c[i];
 				if((unsigned int)c->key + st->hysteresis >= a->key || td_opt_planned(st, c->logical))continue;
+				if(st->swap_ok && !st->swap_ok(st->swap_ctx, a->logical, c->logical))continue;
 				if(b_idx < 0 || c->key < st->dev[b_rank].cold.c[b_idx].key)
 				{
 					b_rank = (int)r;
@@ -409,8 +436,9 @@ static inline bool td_opt_swap_valid(const struct td_opt_state *st, const struct
 	if(a->disk != sw->disk_a || b->disk != sw->disk_b)return false;
 	if(a->disk == 0 || b->disk == 0 || a->disk > st->devices || b->disk > st->devices)return false;
 	if(st->rank[a->disk] <= st->rank[b->disk])return false;
+	if(st->swap_ok && !st->swap_ok(st->swap_ctx, sw->a, sw->b))return false;
 
-	return td_opt_key(a, sw->a, size_blocks) > (unsigned int)td_opt_key(b, sw->b, size_blocks) + st->hysteresis;
+	return td_opt_key_st(st, a, sw->a, size_blocks) > (unsigned int)td_opt_key_st(st, b, sw->b, size_blocks) + st->hysteresis;
 }
 
 #endif //TDISK_OPTIMIZER_H

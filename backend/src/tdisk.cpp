@@ -349,6 +349,38 @@ f_internal_device_info tDisk::getDeviceInfo(unsigned int device) const
 	return info;
 }
 
+f_parity_info tDisk::getParityStatus() const
+{
+	f_parity_info info;
+	int ret = tdisk_get_parity_status(name.c_str(), &info);
+
+	try {
+		handleError(ret);
+	} catch (const tDiskOfflineException &e) {
+		throw tDiskOfflineException("Can't get parity status for tDisk ", name, ": ", e.what());
+	} catch (const tDiskException &e) {
+		throw tDiskException("Can't get parity status for tDisk ", name, ": ", e.what());
+	}
+
+	online = true;
+	return info;
+}
+
+void tDisk::setParity(unsigned int parity, unsigned int width) const
+{
+	int ret = c::tdisk_set_parity(name.c_str(), parity, width);
+
+	try {
+		handleError(ret);
+	} catch (const tDiskOfflineException &e) {
+		throw tDiskOfflineException("Can't set parity for tDisk ", name, ": ", e.what());
+	} catch (const tDiskException &e) {
+		throw tDiskException("Can't set parity for tDisk ", name, ": ", e.what());
+	}
+
+	online = true;
+}
+
 f_tdisk_debug_info tDisk::getDebugInfo(uint64_t currentId) const
 {
 	f_tdisk_debug_info info;
@@ -584,6 +616,71 @@ template <> void td::createResultString(ostream &ss, const f_internal_device_inf
 		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, bytes_written, hierarchy+1, outputFormat); ss<<"\n";
 		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, type, hierarchy+1, outputFormat); ss<<"\n";
 		createResultString(ss, info.performance, hierarchy+1, outputFormat); ss<<"\n";
+	}
+	else
+		throw FormatException("Invalid output-format ", outputFormat);
+}
+
+template <> void td::createResultString(ostream &ss, const f_parity_info &info, unsigned int hierarchy, const utils::ci_string &outputFormat)
+{
+	string states;
+
+	for(uint32_t i = 0; i < info.devices && i < sizeof(info.device_state); ++i)
+	{
+		if(i)states += ",";
+		switch(info.device_state[i])
+		{
+		case 0:
+			states += "ok";
+			break;
+		case 1:
+			states += "failed";
+			break;
+		default:
+			states += "missing";
+			break;
+		}
+	}
+
+	if(outputFormat == "json")
+	{
+		ss<<"{\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, parity, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, width, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, format, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, generation, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, usable_blocks, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, max_stripes, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, used_stripes, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, pending_blocks, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, dirty_groups, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, degraded, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, devices, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, scrub_position, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, scrub_errors, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, stripes_computed, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_MEMBER_JSON(ss, info, work_pending, hierarchy+1, outputFormat); ss<<",\n";
+			insertTab(ss, hierarchy+1); CREATE_RESULT_STRING_NONMEMBER_JSON(ss, states, hierarchy+1, outputFormat); ss<<"\n";
+		insertTab(ss, hierarchy); ss<<"}";
+	}
+	else if(outputFormat == "text")
+	{
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, parity, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, width, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, format, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, generation, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, usable_blocks, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, max_stripes, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, used_stripes, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, pending_blocks, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, dirty_groups, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, degraded, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, devices, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, scrub_position, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, scrub_errors, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, stripes_computed, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_MEMBER_TEXT(ss, info, work_pending, hierarchy+1, outputFormat); ss<<"\n";
+		CREATE_RESULT_STRING_NONMEMBER_TEXT(ss, states, hierarchy+1, outputFormat); ss<<"\n";
 	}
 	else
 		throw FormatException("Invalid output-format ", outputFormat);

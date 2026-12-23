@@ -116,6 +116,17 @@ vector<Command> commands {
 		"Gets device information of the device with the given id. It needs\n"
 		"the tDisk minornumber/path and device id as argument"),
 	
+	Command("parity_status", parity_status,
+		"Gets the parity status (configuration, capacity, stripes, state of the\n"
+		"devices) of the given tDisk. It needs the tDisk minornumber/path as\n"
+		"argument"),
+
+	Command("set_parity", set_parity,
+		"Sets the parity of an empty tDisk (before the first device is added).\n"
+		"It needs the tDisk minornumber/path and the amount of parity blocks\n"
+		"per stripe (0, 1 or 2) as argument. The maximum stripe width is\n"
+		"optional (default 8)"),
+
 	Command("get_debug_info", get_debug_info,
 		"Gets debug information about the given tDisk. It needs the tDisk\n"
 		"minornumber/path and an optional current debug id to get the next\n"

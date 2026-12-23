@@ -65,3 +65,4 @@ client-gui/requests.db
 # Test binaries
 tests/unit/test_sector
 tests/unit/test_optimizer
+tests/unit/test_parity

@@ -77,6 +77,31 @@ struct f_internal_device_info
 
 /**
   * Frontend version
+  * Parity status of a tDisk (see struct tdisk_parity_info of the driver)
+ **/
+struct f_parity_info
+{
+	uint32_t parity;
+	uint32_t width;
+	uint32_t format;
+	uint32_t generation;
+	uint64_t usable_blocks;
+	uint64_t max_stripes;
+	uint64_t used_stripes;
+	uint64_t pending_blocks;
+	uint64_t dirty_groups;
+	uint32_t degraded;
+	uint32_t devices;
+	uint64_t scrub_position;
+	uint64_t scrub_errors;
+	uint64_t stripes_computed;
+	uint32_t work_pending;
+	/** 0 = ok, 1 = failed, 2 = missing. Index = disk - 1 **/
+	uint8_t device_state[256];
+}; //end struct f_parity_info
+
+/**
+  * Frontend version
   * A index represents the physical location of a logical sector
  **/
 struct f_sector_index
@@ -233,6 +258,17 @@ int tdisk_get_internal_devices_count(const char *device, unsigned int *out);
   * Gets device information of the device with the given id
  **/
 int tdisk_get_device_info(const char *device, unsigned int disk, struct f_internal_device_info *out);
+
+/**
+  * Gets the parity status of the given tDisk
+ **/
+int tdisk_get_parity_status(const char *device, struct f_parity_info *out);
+
+/**
+  * Sets the parity configuration of the given tDisk. This is only possible
+  * before the first device is added. width 0 selects the default width.
+ **/
+int tdisk_set_parity(const char *device, unsigned int parity, unsigned int width);
 
 /**
   * Gets debug information about the given tDisk

@@ -31,6 +31,12 @@ static int td_start_worker_thread(struct tdisk *td);
 static void td_stop_worker_thread(struct tdisk *td);
 static enum worker_status td_queue_work(void *private_data, struct kthread_work *work);
 static int td_set_max_sectors(struct tdisk *td, sector_t max_sectors);
+static void td_par_sector_moved(struct tdisk *td, sector_t logical, tdisk_index old_disk, tdisk_index new_disk);
+static bool td_sector_is_empty(const struct tdisk *td, sector_t logical);
+#ifdef MOVE_SECTORS
+static void td_par_set_weights(struct tdisk *td);
+static bool td_par_swap_ok_cb(const void *ctx, uint64_t a, uint64_t b);
+#endif //MOVE_SECTORS
 
 static int TD_MAJOR = 0;
 MODULE_LICENSE("GPL");
@@ -71,6 +77,9 @@ static char td_features[] = ""
 #endif
 #ifdef ASYNC_OPERATIONS
 	"async_operations "
+#endif
+#ifdef USE_PARITY
+	"parity "
 #endif
 	;
 module_param_string(features, td_features, sizeof(td_features), 0444);
@@ -324,8 +333,8 @@ inline static unsigned long long td_get_device_performance(const struct td_inter
 
 /**
   * Swaps the physical positions of two logical sectors where at least one
-  * of them is a cache sector (logical sector >= size_blocks). Cache sectors
-  * don't contain data, so only the data of the other one is copied.
+  * of them is empty (a hidden sector which is no parity sector, see
+  * td_sector_is_empty), so only the data of the other one is copied.
   * The index is updated in steps which are all consistent: the cache
   * sector is unmapped first, so no physical block is ever referenced by
   * two logical sectors (a crash in between only loses one cache sector).
@@ -341,7 +350,7 @@ static bool td_move_to_empty_sector(struct tdisk *td, sector_t logical_a, struct
 	sector_t logical_empty = logical_b;
 	int ret = 0;
 
-	if(logical_a >= td->size_blocks)
+	if(td_sector_is_empty(td, logical_a))
 	{
 		swap(data, empty);
 		swap(logical_data, logical_empty);
@@ -351,7 +360,7 @@ static bool td_move_to_empty_sector(struct tdisk *td, sector_t logical_a, struct
 	empty_old = *empty;
 
 	//Copy the data (unless both are cache sectors)
-	if(logical_data < td->size_blocks)
+	if(!td_sector_is_empty(td, logical_data))
 	{
 		u8 *buffer = vmalloc(td->blocksize);
 		if(!buffer)return true;
@@ -397,7 +406,7 @@ static bool td_move_to_empty_sector(struct tdisk *td, sector_t logical_a, struct
   * sector a in sector b and vice versa and updates the
   * indices. Returns true on error.
  **/
-static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_index *a, sector_t logical_b, struct sector_index *b, bool do_disk_operation)
+static bool td_swap_sectors_raw(struct tdisk *td, sector_t logical_a, struct sector_index *a, sector_t logical_b, struct sector_index *b, bool do_disk_operation)
 {
 	int ret;
 	loff_t pos_a;
@@ -432,7 +441,7 @@ static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_
 	pos_help_b = (loff_t)td->internal_devices[disk_b-1].move_help_sector * td->blocksize;
 
 	//Cache sectors don't contain data, so only one block needs to be copied
-	if(logical_a >= td->size_blocks || logical_b >= td->size_blocks)
+	if(td_sector_is_empty(td, logical_a) || td_sector_is_empty(td, logical_b))
 		return td_move_to_empty_sector(td, logical_a, a, logical_b, b, do_disk_operation);
 
 	buffer_a = vmalloc(td->blocksize);
@@ -512,6 +521,25 @@ static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_
 }
 
 /**
+  * Swaps the physical positions of the two logical sectors (see
+  * td_swap_sectors_raw). The index entries are changed in several steps,
+  * the parity state follows the sectors to their final disks afterwards
+  * (also after an error, then the sectors are where the index says).
+  * Returns true on error.
+ **/
+static bool td_swap_sectors(struct tdisk *td, sector_t logical_a, struct sector_index *a, sector_t logical_b, struct sector_index *b, bool do_disk_operation)
+{
+	tdisk_index disk_a = td->indices[logical_a].disk;
+	tdisk_index disk_b = td->indices[logical_b].disk;
+	bool ret = td_swap_sectors_raw(td, logical_a, a, logical_b, b, do_disk_operation);
+
+	td_par_sector_moved(td, logical_a, disk_a, td->indices[logical_a].disk);
+	td_par_sector_moved(td, logical_b, disk_b, td->indices[logical_b].disk);
+
+	return ret;
+}
+
+/**
   * This function checks if the given tDisk is ready.
   * A tDisk is ready when all internal devices are present
  **/
@@ -569,6 +597,8 @@ static enum worker_status td_optimize_step(struct tdisk *td)
 	{
 		struct td_opt_swap *sw = &st->plan[st->plan_next++];
 
+		//td_opt_swap_valid also checks that the members of a stripe stay on different disks.
+		//Moving a sector doesn't change its content, so the parity stays valid
 		if(!td_opt_swap_valid(st, sw, td->indices, td->max_sectors, td->size_blocks))continue;
 
 		if(td_swap_sectors(td, sw->a, &td->indices[sw->a], sw->b, &td->indices[sw->b], true))
@@ -616,6 +646,9 @@ static enum worker_status td_optimize_step(struct tdisk *td)
 		if(all_equal)return secondary_work_finished;
 
 		st->hysteresis = min_t(unsigned int, READ_ONCE(td_hysteresis), TD_OPT_KEY_CACHE);
+		//With parity the free space beyond the cache reserve is kept for the parity, it is not moved to the fast devices
+		st->cache_end = td->par ? td->par_cache_end : 0;
+		td_par_set_weights(td);
 		td_opt_begin(st, td->opt_dev, td->internal_devices_count);
 	}
 
@@ -675,6 +708,1193 @@ static void td_measure_device_performance(struct td_internal_device *device, lof
 #endif //MEASURE_PING_PERFORMANCE
 
 /**
+  * ------------------------------------------------------------------
+  * Parity: header, stripe table, dirty bitmap, capacity and the
+  * background work which calculates the parity (see tdisk_parity.h).
+  *
+  * The stripes are made of logical sectors, the parity sectors are hidden
+  * logical sectors of the parity reserve. Moving a sector to another disk
+  * (optimizer, initial optimization) doesn't change its content, so the
+  * parity stays valid, as long as the members of a stripe stay on
+  * different disks (td_par_swap_ok, used by the optimizer).
+  *
+  * Rules which keep the parity correct after a crash:
+  *  - Before the content or the membership of a sector which is part of a
+  *    stripe changes (write, discard, merge) the dirty bit of its stripe is
+  *    set and written to P+1 devices (td_par_commit_bits).
+  *  - The dirty bit of a stripe is only cleared (td_par_checkpoint) after the
+  *    parity is written, the stripe table is written and all devices are
+  *    flushed.
+  *  - After a crash the dirty stripes are calculated again. A stripe table which
+  *    doesn't fit the data is corrected when it is loaded (td_par_attach).
+  * Everything which changes the parity state runs in the worker thread
+  * (or while the tDisk is quiesced).
+  * ------------------------------------------------------------------
+ **/
+
+/**
+  * How long (in seconds) a block which waits for its parity may wait, before
+  * the parity is also calculated while the tDisk is busy
+ **/
+static unsigned int td_parity_max_delay = 30;
+module_param_named(parity_max_delay, td_parity_max_delay, uint, 0644);
+MODULE_PARM_DESC(parity_max_delay, "Seconds until parity is also calculated under load (default 30)");
+
+/**
+  * Amount of stripes which are processed in one step of the background work
+  * (eight times as much while the tDisk is idle)
+ **/
+static unsigned int td_parity_batch = 16;
+module_param_named(parity_batch, td_parity_batch, uint, 0644);
+MODULE_PARM_DESC(parity_batch, "Stripes per step of the parity work (default 16)");
+
+/**
+  * Placement of new parity blocks: 0 = on the disks with the most free
+  * blocks, 1 = also prefer slow disks (the fast disks stay free for data)
+ **/
+static unsigned int td_parity_placement = 1;
+module_param_named(parity_placement, td_parity_placement, uint, 0644);
+MODULE_PARM_DESC(parity_placement, "0 = parity on the disks with the most free space, 1 = prefer slow disks (default)");
+
+/**
+  * Headroom in percent of the capacity with parity: the visible size of a
+  * new tDisk with parity is smaller by this, so the stripes can be built
+  * from the blocks where the data is (see td_par_apply_capacity). Used when
+  * a tDisk is created (the size is stored in the header).
+ **/
+static unsigned int td_parity_headroom = 5;
+module_param_named(parity_headroom, td_parity_headroom, uint, 0644);
+MODULE_PARM_DESC(parity_headroom, "Capacity reserved in percent so all data can be protected (default 5)");
+
+/**
+  * New data is spread over the disks (1, default): a sector which gets
+  * data for the first time is stored on the disk with the fewest blocks
+  * waiting for their parity, so the stripes get K data blocks. This replaces
+  * the initial optimization while the parity is used, the optimizer moves
+  * hot data to the fast devices afterwards.
+ **/
+static unsigned int td_parity_spread = 1;
+module_param_named(parity_spread, td_parity_spread, uint, 0644);
+MODULE_PARM_DESC(parity_spread, "Spread new data over the disks so the stripes get wide (default 1)");
+
+/**
+  * Returns the layout of the header area of the tDisk
+ **/
+static void td_par_get_layout(struct tdisk *td, struct td_par_layout *l)
+{
+	td_par_layout(l, td->index_offset_byte, td->max_sectors, sizeof(struct sector_index), td->par_width);
+}
+
+/**
+  * Frees the given parity state
+ **/
+static void td_par_destroy(struct td_par_ctx *c, u8 *dirty_bits)
+{
+	vfree(dirty_bits);
+	if(!c)return;
+
+	vfree(c->map);
+	vfree(c->members);
+	vfree(c->used);
+	vfree(c);
+}
+
+static void td_par_free(struct tdisk *td)
+{
+	struct td_par_ctx *c = td->par;
+	u8 *bits = td->par_dirty_bits;
+
+	td->par = NULL;
+	td->par_dirty_bits = NULL;
+	td_par_destroy(c, bits);
+
+	vfree(td->par_table_dirty);
+	vfree(td->par_done);
+	vfree(td->par_buf_a);
+	vfree(td->par_buf_b);
+	td->par_table_dirty = NULL;
+	td->par_done = NULL;
+	td->par_buf_a = NULL;
+	td->par_buf_b = NULL;
+	td->par_table_dirty_count = 0;
+	td->par_done_count = 0;
+	td->par_dirty_groups = 0;
+	td->par_bits_uncommitted = false;
+	td->par_work_since = 0;
+	td->par_pending_stuck = 0;
+	td->par_full_sig = 0;
+}
+
+static void td_fill_par_header(struct tdisk *td, struct tdisk_header *header, const struct td_internal_device *device)
+{
+	struct td_par_layout l;
+
+	td_par_get_layout(td, &l);
+	memset(&header->par, 0, sizeof(header->par));
+	header->par.parity = (u8)td->par_parity;
+	header->par.width = (u8)td->par_width;
+	header->par.state = device->par_state;
+	header->par.generation = td->generation;
+	header->par.max_stripes = l.max_stripes;
+	header->par.group_shift = l.group_shift;
+}
+
+/**
+  * Sets format and checksum of the header. All other values must be set.
+ **/
+static void td_par_seal_header(struct tdisk_header *header)
+{
+	header->par.format = TD_PAR_FORMAT;
+	header->par.crc = 0;
+	header->par.crc = td_crc32(0, header, sizeof(struct tdisk_header));
+}
+
+/**
+  * Checks the parity part of the header of a device which was read and
+  * takes over the configuration if it is the first device of the tDisk.
+ **/
+static int td_par_adopt_header(struct tdisk *td, const struct tdisk_header *header, bool first_device)
+{
+	const struct td_par_hdr *p = &header->par;
+
+	if(first_device)
+	{
+		if(p->parity)
+		{
+#ifndef USE_PARITY
+			printk(KERN_ERR "tDisk: The device uses parity but this module was built without parity support\n");
+			return -EPROTONOSUPPORT;
+#else
+			if(p->parity > TD_PAR_MAX_PARITY || p->width <= p->parity || p->width > TD_PAR_MAX_WIDTH)
+			{
+				printk(KERN_ERR "tDisk: Invalid parity configuration in the header: P=%u width=%u\n", p->parity, p->width);
+				return -EINVAL;
+			}
+#endif
+		}
+
+		td->par_parity = p->parity;
+		td->par_width = p->parity ? p->width : 0;
+		td->par_from_header = true;
+		td->generation = p->generation;
+		return 0;
+	}
+
+	if(p->parity != td->par_parity || (p->parity && p->width != td->par_width))
+	{
+		printk(KERN_ERR "tDisk: The parity configuration of the device (P=%u width=%u) doesn't match the tDisk (P=%u width=%u)\n", p->parity, p->width, td->par_parity, td->par_width);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/** Amount of pairs of stripes which are merged at once **/
+#define TD_PAR_MERGE_BATCH 64u
+
+/** Amount of chunks which are read and written at once (1 MiB) **/
+#define TD_PAR_CHUNK_BATCH 256u
+
+/**
+  * Reads the dirty bitmap of the given device (it is added to the one
+  * which was already read: a stripe is dirty if one of the copies says so)
+  * and, if table is set, the stripe table. They are stored in
+  * td->par_loaded_bits and td->par_loaded. A chunk of the stripe table which
+  * is not valid only loses its stripes: the data of them is then pending.
+ **/
+static void td_par_read_regions(struct tdisk *td, struct td_internal_device *device, bool table)
+{
+	struct td_par_layout l;
+	u8 *buf;
+	u32 chunk;
+	u32 bad = 0;
+	size_t i;
+
+	if(!td->par_parity)return;
+
+	td_par_get_layout(td, &l);
+	if(!td->par_loaded_bits)td->par_loaded_bits = vzalloc(l.bitmap_alloc ? (size_t)l.bitmap_alloc : 1);
+	if(!td->par_loaded_bits)
+	{
+		printk(KERN_ERR "tDisk: Not enough memory for the dirty bitmap\n");
+		return;
+	}
+
+	if(l.bitmap_alloc <= UINT_MAX)
+	{
+		buf = vmalloc((size_t)l.bitmap_alloc);
+		if(buf)
+		{
+			if(read_data(device, buf, (loff_t)l.bitmap_off, (unsigned int)l.bitmap_alloc) == 0)
+			{
+				for(i = 0; i < (size_t)l.bitmap_bytes; ++i)td->par_loaded_bits[i] |= buf[i];
+			}
+			else printk(KERN_WARNING "tDisk: Can't read the dirty bitmap of a device\n");
+			vfree(buf);
+		}
+	}
+
+	if(!table)return;
+
+	vfree(td->par_loaded);
+	td->par_loaded = vzalloc((size_t)l.max_stripes * td->par_width * sizeof(struct td_par_member));
+	buf = vmalloc((size_t)TD_PAR_CHUNK_BATCH * TD_PAR_CHUNK);
+	if(!td->par_loaded || !buf)
+	{
+		printk(KERN_ERR "tDisk: Not enough memory for the stripe table\n");
+		vfree(td->par_loaded);
+		td->par_loaded = NULL;
+		vfree(buf);
+		return;
+	}
+
+	for(chunk = 0; chunk < l.table_chunks; chunk += TD_PAR_CHUNK_BATCH)
+	{
+		u32 n = min_t(u32, TD_PAR_CHUNK_BATCH, l.table_chunks - chunk);
+		u32 j;
+
+		if(read_data(device, buf, (loff_t)(l.table_off + (u64)chunk * TD_PAR_CHUNK), n * TD_PAR_CHUNK))
+		{
+			bad += n;
+			continue;
+		}
+
+		for(j = 0; j < n; ++j)
+			if(td_par_chunk_unpack(td->par_loaded, l.max_stripes, td->par_width, chunk + j, buf + (size_t)j * TD_PAR_CHUNK))bad++;
+	}
+	vfree(buf);
+
+	if(bad)printk(KERN_WARNING "tDisk: %u chunks of the stripe table are not valid. The data of their stripes is not protected until it is protected again\n", bad);
+}
+
+/**
+  * Writes the whole stripe table and the dirty bitmap to the given device
+ **/
+static int td_par_write_regions(struct tdisk *td, struct td_internal_device *device)
+{
+	struct td_par_layout l;
+	u8 *buf;
+	u32 chunk;
+	int ret = 0;
+
+	if(!td->par)return 0;
+
+	td_par_get_layout(td, &l);
+	if(l.bitmap_alloc > UINT_MAX)return -EFBIG;
+
+	buf = vmalloc((size_t)TD_PAR_CHUNK_BATCH * TD_PAR_CHUNK);
+	if(!buf)return -ENOMEM;
+
+	for(chunk = 0; chunk < l.table_chunks && !ret; chunk += TD_PAR_CHUNK_BATCH)
+	{
+		u32 n = min_t(u32, TD_PAR_CHUNK_BATCH, l.table_chunks - chunk);
+		u32 j;
+
+		for(j = 0; j < n; ++j)td_par_chunk_pack(td->par->members, l.max_stripes, td->par_width, chunk + j, buf + (size_t)j * TD_PAR_CHUNK);
+		ret = write_data(device, buf, (loff_t)(l.table_off + (u64)chunk * TD_PAR_CHUNK), n * TD_PAR_CHUNK);
+	}
+	vfree(buf);
+
+	if(!ret && l.bitmap_alloc)ret = write_data(device, td->par_dirty_bits, (loff_t)l.bitmap_off, (unsigned int)l.bitmap_alloc);
+	if(ret)printk(KERN_ERR "tDisk: Error writing the stripe table: %d\n", ret);
+
+	return ret;
+}
+
+/**
+  * Everything which changed was written to all devices
+ **/
+static void td_par_regions_written(struct tdisk *td)
+{
+	struct td_par_layout l;
+
+	if(!td->par)return;
+
+	td_par_get_layout(td, &l);
+	memset(td->par_table_dirty, 0, (l.table_chunks + 7) / 8 + 1);
+	td->par_table_dirty_count = 0;
+	td->par_bits_uncommitted = false;
+}
+
+/** Marks the chunk of the stripe table which contains the given stripe as changed **/
+static void td_par_mark_table(struct tdisk *td, u32 stripe)
+{
+	u32 chunk = stripe / td_par_spc(td->par_width);
+
+	if(!(td->par_table_dirty[chunk >> 3] & (1u << (chunk & 7))))
+	{
+		td->par_table_dirty[chunk >> 3] |= (u8)(1u << (chunk & 7));
+		td->par_table_dirty_count++;
+	}
+
+	//The stripes changed, maybe they can be merged now
+	td->par_merge_idle = false;
+}
+
+/** Remembers when the work started to wait **/
+static void td_par_note_work(struct tdisk *td)
+{
+	if(!td->par_work_since)td->par_work_since = jiffies ? jiffies : 1;
+}
+
+/**
+  * Chooses the "want" fastest devices which are ready. Returns how many were found
+ **/
+static unsigned int td_par_pick_devices(struct tdisk *td, unsigned int want, tdisk_index *out)
+{
+	bool taken[TDISK_MAX_PHYSICAL_DISKS] = {false};
+	unsigned int n;
+
+	for(n = 0; n < want; ++n)
+	{
+		tdisk_index best = 0;
+		tdisk_index i;
+
+		for(i = 1; i <= td->internal_devices_count; ++i)
+		{
+			if(taken[i-1] || !device_is_ready(&td->internal_devices[i-1]))continue;
+			if(!best || td_get_device_performance(&td->internal_devices[i-1]) < td_get_device_performance(&td->internal_devices[best-1]))best = i;
+		}
+
+		if(!best)break;
+		taken[best-1] = true;
+		out[n] = best;
+	}
+
+	return n;
+}
+
+/**
+  * Writes the pages [lo_page, hi_page] of the dirty bitmap to the P+1
+  * fastest devices
+ **/
+static int td_par_write_bitmap_pages(struct tdisk *td, u32 lo_page, u32 hi_page, bool flush)
+{
+	struct td_par_layout l;
+	tdisk_index dev[TD_PAR_MAX_PARITY + 1];
+	unsigned int n;
+	unsigned int i;
+	int ret = 0;
+
+	td_par_get_layout(td, &l);
+	if(!l.bitmap_alloc)return 0;
+	if(hi_page >= l.bitmap_alloc / TD_PAR_CHUNK)hi_page = (u32)(l.bitmap_alloc / TD_PAR_CHUNK) - 1;
+
+	n = td_par_pick_devices(td, td->par_parity + 1, dev);
+	if(n == 0)return -EIO;
+
+	for(i = 0; i < n; ++i)
+	{
+		struct td_internal_device *device = &td->internal_devices[dev[i]-1];
+		int r = write_data(device, td->par_dirty_bits + (size_t)lo_page * TD_PAR_CHUNK, (loff_t)(l.bitmap_off + (u64)lo_page * TD_PAR_CHUNK), (hi_page - lo_page + 1) * TD_PAR_CHUNK);
+
+		if(!r && flush)
+		{
+			r = flush_device(device);
+			if(r == -EINVAL)r = 0;
+		}
+		if(r)
+		{
+			printk_ratelimited(KERN_ERR "tDisk: Error writing the dirty bitmap: %d\n", r);
+			ret = -EIO;
+		}
+	}
+
+	return ret;
+}
+
+/**
+  * Writes the new dirty bits to the devices. Must be called (and succeed)
+  * before the blocks of the stripes are changed
+ **/
+static int td_par_commit_bits(struct tdisk *td)
+{
+	int ret;
+
+	if(!td->par_bits_uncommitted)return 0;
+
+	ret = td_par_write_bitmap_pages(td, td->par_bits_lo / TD_PAR_CHUNK, td->par_bits_hi / TD_PAR_CHUNK, true);
+	if(!ret)td->par_bits_uncommitted = false;
+
+	return ret;
+}
+
+/**
+  * The stripe is going to change (or its parity is not valid): its dirty bit
+  * is set (not written yet, see td_par_commit_bits)
+ **/
+static void td_par_mark_dirty(struct tdisk *td, u32 stripe)
+{
+	u32 group = stripe / td->par_dirty.group_size;
+	u32 byte = group >> 3;
+
+	if(td->par_done[byte] & (1u << (group & 7)))
+	{
+		td->par_done[byte] &= (u8)~(1u << (group & 7));
+		td->par_done_count--;
+	}
+
+	if(td_par_bm_set(&td->par_dirty, stripe))
+	{
+		td->par_dirty_groups++;
+		if(!td->par_bits_uncommitted)
+		{
+			td->par_bits_lo = byte;
+			td->par_bits_hi = byte;
+			td->par_bits_uncommitted = true;
+		}
+		else
+		{
+			if(byte < td->par_bits_lo)td->par_bits_lo = byte;
+			if(byte > td->par_bits_hi)td->par_bits_hi = byte;
+		}
+	}
+
+	td_par_note_work(td);
+}
+
+/**
+  * Calculates the parity of a stripe (P=1: XOR of the data blocks) and
+  * writes it
+ **/
+static int td_par_compute_stripe(struct tdisk *td, u32 stripe)
+{
+	struct td_par_ctx *c = td->par;
+	unsigned int k = td_par_k(c);
+	unsigned int i;
+	const struct sector_index *pe;
+	struct td_internal_device *device;
+	u64 pl = td_par_member_logical(c, stripe, k);
+	int ret;
+
+	if(pl >= td->max_sectors)return -EINVAL;
+	pe = &td->indices[pl];
+	if(!pe->disk || pe->disk > td->internal_devices_count)return -EINVAL;
+
+	memset(td->par_buf_a, 0, td->blocksize);
+	for(i = 0; i < k; ++i)
+	{
+		u64 l = td_par_member_logical(c, stripe, i);
+		const struct sector_index *e;
+
+		if(l == TD_PAR_NO_SECTOR)continue;
+		if(l >= td->max_sectors)return -EINVAL;
+		e = &td->indices[l];
+		if(!e->disk || e->disk > td->internal_devices_count)return -EINVAL;
+		device = &td->internal_devices[e->disk-1];
+		ret = read_data(device, td->par_buf_b, (loff_t)e->sector * td->blocksize, td->blocksize);
+		device->bytes_read -= td->blocksize;
+		if(ret)return ret;
+		td_par_xor(td->par_buf_a, td->par_buf_b, td->blocksize);
+	}
+
+	device = &td->internal_devices[pe->disk-1];
+	ret = write_data(device, td->par_buf_a, (loff_t)pe->sector * td->blocksize, td->blocksize);
+	device->bytes_written -= td->blocksize;
+
+	return ret;
+}
+
+/**
+  * Returns true if there is something to do for the parity: stripes to be
+  * built, to be calculated or data to be written
+ **/
+static bool td_par_has_work(struct tdisk *td)
+{
+	u64 pending;
+
+	if(!td->par || td->par_failed || td->par_parity != 1)return false;
+	if(td->par_dirty_groups || td->par_table_dirty_count || !td->par_merge_idle)return true;
+
+	pending = td_par_pending_total(td->par);
+	return pending && pending != td->par_pending_stuck;
+}
+
+/**
+  * Makes the work of the parity persistent: the changed chunks of the stripe
+  * table are written to all devices, the dirty bits, then all devices are
+  * flushed. Only after that the dirty bits of the calculated stripes are
+  * cleared.
+ **/
+static int td_par_checkpoint(struct tdisk *td)
+{
+	struct td_par_layout l;
+	u8 *buf;
+	u32 chunk;
+	u32 group;
+	u32 lo = 0;
+	u32 hi = 0;
+	bool cleared = false;
+	tdisk_index i;
+	int ret = 0;
+
+	td_par_get_layout(td, &l);
+
+	//The dirty bits of new or changed stripes must be on the devices before
+	//their entries in the stripe table: otherwise a crash in between leaves a
+	//stripe which is clean but has no valid parity
+	ret = td_par_commit_bits(td);
+	if(ret)
+	{
+		printk_ratelimited(KERN_ERR "tDisk: Error writing the dirty bitmap: %d\n", ret);
+		return ret;
+	}
+
+	if(td->par_table_dirty_count)
+	{
+		buf = vmalloc(TD_PAR_CHUNK);
+		if(!buf)return -ENOMEM;
+
+		for(chunk = 0; chunk < l.table_chunks; ++chunk)
+		{
+			if(!(td->par_table_dirty[chunk >> 3] & (1u << (chunk & 7))))continue;
+
+			td_par_chunk_pack(td->par->members, l.max_stripes, td->par_width, chunk, buf);
+			for(i = 1; i <= td->internal_devices_count; ++i)
+			{
+				if(!device_is_ready(&td->internal_devices[i-1]))continue;
+				if(write_data(&td->internal_devices[i-1], buf, (loff_t)(l.table_off + (u64)chunk * TD_PAR_CHUNK), TD_PAR_CHUNK))ret = -EIO;
+			}
+		}
+		vfree(buf);
+	}
+
+	if(!ret)ret = td_flush_devices(td);
+	if(ret)
+	{
+		printk_ratelimited(KERN_ERR "tDisk: Error writing the parity state: %d\n", ret);
+		return ret;
+	}
+
+	memset(td->par_table_dirty, 0, (l.table_chunks + 7) / 8 + 1);
+	td->par_table_dirty_count = 0;
+
+	if(td->par_done_count)
+	{
+		for(group = 0; group < td->par_dirty.groups; ++group)
+		{
+			if(!(td->par_done[group >> 3] & (1u << (group & 7))))continue;
+
+			td->par_done[group >> 3] &= (u8)~(1u << (group & 7));
+			if(td->par_dirty.bits[group >> 3] & (1u << (group & 7)))
+			{
+				td_par_bm_clear_group(&td->par_dirty, group);
+				td->par_dirty_groups--;
+			}
+			if(!cleared || (group >> 3) < lo)lo = group >> 3;
+			if(!cleared || (group >> 3) > hi)hi = group >> 3;
+			cleared = true;
+		}
+		td->par_done_count = 0;
+
+		//A lost write of the cleared bits only means a stripe is calculated again
+		if(cleared)td_par_write_bitmap_pages(td, lo / TD_PAR_CHUNK, hi / TD_PAR_CHUNK, false);
+	}
+
+	return 0;
+}
+
+/**
+  * The background work of the parity: puts blocks with data into stripes,
+  * calculates the parity of dirty stripes and makes the result persistent.
+  * budget is the amount of stripes to process. Returns true if there is more
+  * to do. Runs in the worker thread.
+ **/
+static bool td_par_work(struct tdisk *td, unsigned int budget)
+{
+	struct td_par_ctx *c = td->par;
+	unsigned int count = 0;
+	unsigned int alloc = 0;
+	unsigned int alloc_budget;
+	unsigned int rebalanced = 0;
+	u32 group;
+	u32 scanned = 0;
+
+	if(!c || td->par_failed || td->par_parity != 1)return false;
+
+	//The data of asynchronous requests which are in flight is not on the devices yet
+	if(atomic_read(&td->async_inflight) != 0)return true;
+
+	//1. The parity of the dirty stripes is calculated
+	group = td->par_cursor;
+	while(count < budget && td->par_dirty_groups > td->par_done_count && scanned <= td->par_dirty.groups)
+	{
+		u32 first;
+		u32 stripe;
+		u32 end;
+
+		group = td_par_bm_next(&td->par_dirty, group);
+		if(group >= td->par_dirty.groups)
+		{
+			group = 0;
+			scanned++;
+			continue;
+		}
+		if(td->par_done[group >> 3] & (1u << (group & 7)))
+		{
+			group++;
+			continue;
+		}
+
+		first = group * td->par_dirty.group_size;
+		end = min_t(u32, first + td->par_dirty.group_size, c->max_stripes);
+		for(stripe = first; stripe < end; ++stripe)
+		{
+			int ret;
+
+			if(!c->used[stripe])continue;
+
+			ret = td_par_compute_stripe(td, stripe);
+			if(ret)
+			{
+				printk(KERN_ERR "tDisk: Can't calculate the parity of stripe %u: %d. The parity is stopped\n", stripe, ret);
+				td->par_failed = true;
+				return false;
+			}
+			td->par_stripes_computed++;
+			count++;
+		}
+
+		td->par_done[group >> 3] |= (u8)(1u << (group & 7));
+		td->par_done_count++;
+		group++;
+	}
+	td->par_cursor = group;
+
+	//2. Blocks with data become part of stripes. They get some of the budget even if
+	//the parity of many stripes is still to be calculated
+	alloc_budget = max(budget - min(count, budget), budget / 4);
+	while(alloc < alloc_budget)
+	{
+		u64 pending = td_par_pending_total(c);
+		u32 stripe;
+
+		if(!pending || pending == td->par_pending_stuck)break;
+
+		stripe = td_par_alloc_stripe(c);
+		if(stripe == TD_PAR_NO_STRIPE)
+		{
+			u64 x;
+			u64 r;
+
+			//The budget of this step is used up: continue with the next step
+			if(rebalanced >= alloc_budget)break;
+
+			//The free reserve is not on the right disks: a free reserve sector is moved
+			//to a disk which has none (the data of a pending sector may be copied for this)
+			if(td_par_rebalance_pick(c, &x, &r))
+			{
+				rebalanced++;
+				if(td_swap_sectors(td, x, &td->indices[x], r, &td->indices[r], true))
+				{
+					printk_ratelimited(KERN_WARNING "tDisk: Error moving sectors %llu and %llu for the parity\n", x, r);
+					td->par_pending_stuck = pending;
+					break;
+				}
+				continue;
+			}
+
+			//Try again when something changed
+			td->par_pending_stuck = pending;
+			break;
+		}
+
+		td_par_mark_table(td, stripe);
+		td_par_mark_dirty(td, stripe);
+		alloc++;
+	}
+
+
+	//3. Stripes with fewer than K data blocks (e.g. data which arrived on one
+	//disk only) are merged, so their parity blocks get free again
+	if(!td->par_merge_idle)
+	{
+		u32 pairs[TD_PAR_MERGE_BATCH][2];
+		unsigned int npairs = 0;
+		unsigned int i;
+		unsigned int j;
+		unsigned int tries = 0;
+
+		//Collect pairs which don't overlap
+		while(npairs < TD_PAR_MERGE_BATCH && tries++ < 4 * TD_PAR_MERGE_BATCH)
+		{
+			u32 a;
+			u32 b;
+			u64 move;
+			unsigned int to;
+			unsigned int steps;
+			int r;
+			bool wrapped;
+			bool overlap = false;
+
+			if(!td_par_find_merge(c, &td->par_merge_cursor, 1024, 64, &a, &b, &wrapped))
+			{
+				if(wrapped)
+				{
+					//A whole pass without a merge: nothing to do until the stripes change
+					if(!td->par_merge_found && !npairs)td->par_merge_idle = true;
+					td->par_merge_found = false;
+				}
+				break;
+			}
+
+			for(j = 0; j < npairs; ++j)
+				if(pairs[j][0] == a || pairs[j][1] == a || pairs[j][0] == b || pairs[j][1] == b)overlap = true;
+			if(overlap)continue;
+
+			//A member which is on a disk of the other stripe is moved first. Moving a
+			//sector doesn't change its content, so the parity of both stripes stays valid
+			r = td_par_merge_prepare(c, &a, &b, &move, &to);
+			steps = 0;
+			while(r == 1 && steps++ <= c->width)
+			{
+				u64 x = td_par_find_nonmember(c, to);
+
+				if(x == TD_PAR_NO_SECTOR || !td_par_swap_ok(c, move, x))break;
+				if(td_swap_sectors(td, move, &td->indices[move], x, &td->indices[x], true))
+				{
+					printk_ratelimited(KERN_WARNING "tDisk: Error moving sectors %llu and %llu for the parity\n", move, x);
+					break;
+				}
+				r = td_par_merge_prepare(c, &a, &b, &move, &to);
+			}
+			if(r != 0)continue;
+
+			pairs[npairs][0] = a;
+			pairs[npairs][1] = b;
+			npairs++;
+		}
+
+		if(npairs)
+		{
+			//The stripes are dirty (on the devices) before their membership changes
+			for(i = 0; i < npairs; ++i)
+			{
+				td_par_mark_dirty(td, pairs[i][0]);
+				td_par_mark_dirty(td, pairs[i][1]);
+			}
+			if(td_par_commit_bits(td))
+			{
+				td->par_failed = true;
+				return false;
+			}
+
+			for(i = 0; i < npairs; ++i)
+			{
+				if(!td_par_can_merge(c, pairs[i][0], pairs[i][1]))continue;
+				td_par_merge(c, pairs[i][0], pairs[i][1]);
+				td_par_mark_table(td, pairs[i][0]);
+				td_par_mark_table(td, pairs[i][1]);
+			}
+			td->par_merge_found = true;
+			td->par_pending_stuck = 0;
+		}
+	}
+
+	//4. Make the result persistent
+	if(td->par_done_count || td->par_table_dirty_count || td->par_bits_uncommitted)
+	{
+		if(td_par_checkpoint(td))
+		{
+			td->par_failed = true;
+			return false;
+		}
+	}
+
+	if(td_par_has_work(td))return true;
+
+	td->par_work_since = 0;
+	return false;
+}
+
+/**
+  * Returns true if parity work was waiting longer than parity_max_delay
+ **/
+static bool td_par_overdue(struct tdisk *td)
+{
+	unsigned long limit;
+
+	if(!td->par || !td->par_work_since)return false;
+
+	limit = td->par_work_since + (unsigned long)READ_ONCE(td_parity_max_delay) * HZ;
+	return time_after(jiffies, limit);
+}
+
+/**
+  * The parity state of a logical sector (TD_LS_FREE without parity)
+ **/
+static u8 td_par_lstate(const struct tdisk *td, sector_t logical)
+{
+	if(!td->par)return TD_LS_FREE;
+
+	return td_par_state(td->par, logical);
+}
+
+/**
+  * Returns true if the logical sector doesn't contain data which has to be
+  * kept when it is moved: a hidden sector (cache or parity reserve) which is
+  * not a parity sector
+ **/
+static bool td_sector_is_empty(const struct tdisk *td, sector_t logical)
+{
+	return logical >= td->size_blocks && !td_ls_is_parity(td_par_lstate(td, logical));
+}
+
+/**
+  * The block of a logical sector moved to another disk (the index entry was
+  * changed): the counters of the parity follow it
+ **/
+static void td_par_sector_moved(struct tdisk *td, sector_t logical, tdisk_index old_disk, tdisk_index new_disk)
+{
+	if(td->par)td_par_disk_changed(td->par, logical, old_disk, new_disk);
+}
+
+#ifdef MOVE_SECTORS
+/**
+  * Used by the optimizer: the blocks of two sectors may only be exchanged if
+  * the members of every stripe stay on different disks
+ **/
+static bool td_par_swap_ok_cb(const void *ctx, uint64_t a, uint64_t b)
+{
+	const struct tdisk *td = ctx;
+
+	return !td->par || td_par_swap_ok(td->par, a, b);
+}
+#endif //MOVE_SECTORS
+
+/** Changes whenever something happens which can help the admission of new data **/
+static u64 td_par_full_signature(const struct td_par_ctx *c)
+{
+	return (td_par_free_total(c) << 40) ^ (td_par_pending_total(c) << 20) ^ c->used_stripes;
+}
+
+/**
+  * Admission of n_new sectors which get data for the first time (see
+  * td_par_admit): if there is not enough free parity reserve, the parity
+  * work is done right now (stripes are built, merged and the reserve is
+  * moved). If that doesn't help the write is refused with -ENOSPC, so data
+  * which can't be protected is never accepted. The work is only tried
+  * again if something changed since it didn't help the last time.
+ **/
+static int td_par_admission(struct tdisk *td, u64 n_new)
+{
+	struct td_par_ctx *c = td->par;
+	unsigned int tries = 0;
+
+	if(td_par_admit(c, n_new))return 0;
+
+	if(td_par_full_signature(c) != td->par_full_sig)
+	{
+		//The parity work reads the blocks of the stripes: asynchronous writes must be finished
+		while(atomic_read(&td->async_inflight) != 0)msleep(1);
+
+		while(!td_par_admit(c, n_new) && tries++ < 256)
+			if(!td_par_work(td, 8 * max(1u, READ_ONCE(td_parity_batch))))break;
+
+		if(td_par_admit(c, n_new))return 0;
+		td->par_full_sig = td_par_full_signature(c);
+	}
+
+	printk_ratelimited(KERN_WARNING "tDisk: No space for the parity of new data (%llu blocks wait for their parity, %llu free parity blocks). Write refused\n", td_par_pending_total(c), td_par_free_total(c));
+	return -ENOSPC;
+}
+
+/**
+  * The blocks of two logical sectors which don't contain data are exchanged
+  * (only the index changes, like the initial optimization does)
+ **/
+static void td_swap_empty_sectors(struct tdisk *td, sector_t a, sector_t b)
+{
+	tdisk_index disk_a = td->indices[a].disk;
+	tdisk_index disk_b = td->indices[b].disk;
+
+	swap(td->indices[a].disk, td->indices[b].disk);
+	swap(td->indices[a].sector, td->indices[b].sector);
+	td_par_sector_moved(td, a, disk_a, disk_b);
+	td_par_sector_moved(td, b, disk_b, disk_a);
+
+	td_write_index_to_disk(td, a, disk_a);
+	td_write_index_to_disk(td, b, disk_a);
+	td_write_index_to_disk(td, a, disk_b);
+	td_write_index_to_disk(td, b, disk_b);
+}
+
+/**
+  * A request is about to write (or discard) logical sectors: sectors which
+  * get data for the first time are admitted (td_par_admission), spread over
+  * the disks and PENDING afterwards, the stripes of sectors which are
+  * members get dirty. The dirty bits are on the devices before anything is
+  * written.
+ **/
+static int td_par_prepare_request(struct tdisk *td, struct request *rq)
+{
+	u64 first;
+	u64 last;
+	u64 bytes = blk_rq_bytes(rq);
+	u64 n_new = 0;
+	bool discard = rq_is_discard(rq);
+	sector_t sector;
+	int ret;
+
+	if(!td->par || !(rq_is_write(rq) || discard) || !bytes)return 0;
+
+	first = div64_u64((u64)blk_rq_pos(rq) << 9, td->blocksize);
+	last = div64_u64(((u64)blk_rq_pos(rq) << 9) + bytes - 1, td->blocksize);
+
+	if(!discard)
+	{
+		for(sector = first; sector <= last && sector < td->size_blocks; ++sector)
+			if(td_par_state(td->par, sector) == TD_LS_FREE)n_new++;
+
+		if(n_new)
+		{
+			ret = td_par_admission(td, n_new);
+			if(ret)return ret;
+		}
+	}
+
+	for(sector = first; sector <= last && sector < td->size_blocks; ++sector)
+	{
+		u8 slot = td_par_state(td->par, sector);
+
+		if(td_ls_is_data(slot))td_par_mark_dirty(td, td->par->map[sector].stripe);
+		else if(slot == TD_LS_FREE && !discard)
+		{
+			if(READ_ONCE(td_parity_spread) && !SECTOR_USED(td->indices[sector].access))
+			{
+				u64 x = td_par_spread_pick(td->par, sector, 1);
+
+				if(x != TD_PAR_NO_SECTOR)td_swap_empty_sectors(td, sector, x);
+			}
+			if(td_par_mark_pending(td->par, sector))td_par_note_work(td);
+		}
+	}
+
+	return td_par_commit_bits(td);
+}
+
+/**
+  * Sets the preference of the disks for new parity blocks (see parity_placement):
+  * the weight of a disk is 1 + the amount of faster disks
+ **/
+static void td_par_set_weights(struct tdisk *td)
+{
+	unsigned int d;
+	unsigned int e;
+
+	if(!td->par)return;
+
+	for(d = 0; d < td->par->ndisks; ++d)
+	{
+		u32 weight = 1;
+
+		if(READ_ONCE(td_parity_placement))
+		{
+			unsigned long long perf = td_get_device_performance(&td->internal_devices[d]);
+
+			for(e = 0; e < td->par->ndisks; ++e)
+				if(td_get_device_performance(&td->internal_devices[e]) < perf)weight++;
+		}
+		td->par->disk[d].weight = weight;
+	}
+}
+
+/**
+  * Creates the parity state in memory from the sector indices (visible
+  * sectors which contain data are PENDING) and the stripe table which was
+  * loaded from the disk (td->par_loaded) or which existed before. The tDisk
+  * must be quiesced.
+ **/
+static int td_par_build(struct tdisk *td)
+{
+	struct td_par_layout l;
+	struct td_par_ctx *c;
+	struct td_par_ctx *old = td->par;
+	u8 *old_bits = td->par_dirty_bits;
+	struct td_par_bitmap old_bm = td->par_dirty;
+	unsigned int changed;
+	sector_t sector;
+
+	td->par = NULL;
+	td->par_dirty_bits = NULL;
+	vfree(td->par_table_dirty);
+	vfree(td->par_done);
+	vfree(td->par_buf_a);
+	vfree(td->par_buf_b);
+	td->par_table_dirty = NULL;
+	td->par_done = NULL;
+	td->par_buf_a = NULL;
+	td->par_buf_b = NULL;
+
+	if(!td->par_parity || !td_is_ready(td))
+	{
+		td_par_destroy(old, old_bits);
+		return 0;
+	}
+
+	td_par_get_layout(td, &l);
+
+	c = vzalloc(sizeof(struct td_par_ctx));
+	if(!c)goto out_nomem;
+
+	c->ndisks = td->internal_devices_count;
+	c->parity = td->par_parity;
+	c->width = td->par_width;
+	c->idx = td->indices;
+	c->nsectors = td->max_sectors;
+	c->size_blocks = td->size_blocks;
+	c->reserve_start = td->par_cache_end > td->size_blocks ? td->par_cache_end : td->size_blocks;
+	c->max_stripes = l.max_stripes;
+	c->map = vzalloc((size_t)td->max_sectors * sizeof(struct td_par_ls));
+	c->members = vzalloc((size_t)l.max_stripes * c->width * sizeof(struct td_par_member));
+	c->used = vzalloc(l.max_stripes);
+	td->par_dirty_bits = vzalloc(l.bitmap_alloc ? (size_t)l.bitmap_alloc : 1);
+	td->par_done = vzalloc(l.bitmap_alloc ? (size_t)l.bitmap_alloc : 1);
+	td->par_table_dirty = vzalloc((l.table_chunks + 7) / 8 + 1);
+	td->par_buf_a = vmalloc(td->blocksize);
+	td->par_buf_b = vmalloc(td->blocksize);
+	td->par = c;
+	if(!c->map || !c->members || !c->used || !td->par_dirty_bits || !td->par_done || !td->par_table_dirty || !td->par_buf_a || !td->par_buf_b)goto out_nomem;
+
+	td_par_init(c);
+	td_par_set_weights(td);
+
+	//Visible sectors which contain data are not part of a stripe yet
+	for(sector = 0; sector < td->size_blocks; ++sector)
+		if(td->indices[sector].disk && SECTOR_USED(td->indices[sector].access))td_par_mark_pending(c, sector);
+
+	td_par_bm_init(&td->par_dirty, td->par_dirty_bits, l.max_stripes, 1u << l.group_shift);
+
+	if(td->par_loaded)
+	{
+		//Table of the disk
+		memcpy(c->members, td->par_loaded, (size_t)l.max_stripes * c->width * sizeof(struct td_par_member));
+		vfree(td->par_loaded);
+		td->par_loaded = NULL;
+	}
+	else if(old)
+	{
+		//The tDisk grew: the table stays the same, the groups of the bitmap can differ
+		uint32_t s;
+		uint32_t n = old->max_stripes < c->max_stripes ? old->max_stripes : c->max_stripes;
+
+		memcpy(c->members, old->members, (size_t)n * c->width * sizeof(struct td_par_member));
+		for(s = 0; s < n; ++s)
+			if(td_par_bm_test(&old_bm, s))td_par_bm_set(&td->par_dirty, s);
+	}
+
+	if(td->par_loaded_bits)
+	{
+		//Dirty bits of the devices
+		size_t i;
+
+		for(i = 0; i < (size_t)l.bitmap_bytes; ++i)td->par_dirty_bits[i] |= td->par_loaded_bits[i];
+		vfree(td->par_loaded_bits);
+		td->par_loaded_bits = NULL;
+	}
+	td_par_destroy(old, old_bits);
+
+	changed = td_par_attach(c, &td->par_dirty);
+	if(changed)printk(KERN_WARNING "tDisk: %u stripes of the stripe table were not valid. Their parity needs to be calculated again\n", changed);
+
+	//Everything is written again at the next checkpoint
+	memset(td->par_table_dirty, 0xFF, (l.table_chunks + 7) / 8 + 1);
+	td->par_table_dirty_count = l.table_chunks;
+	td->par_dirty_groups = td_par_bm_count(&td->par_dirty);
+	td->par_done_count = 0;
+	td->par_cursor = 0;
+	td->par_pending_stuck = 0;
+	td->par_work_since = 0;
+	td->par_bits_uncommitted = false;
+	td->par_merge_cursor = 0;
+	td->par_merge_found = false;
+	td->par_merge_idle = false;
+	if(td_par_has_work(td))td_par_note_work(td);
+
+	return 0;
+
+ out_nomem:
+	printk(KERN_ERR "tDisk: Not enough memory for the parity state. The data is NOT protected!\n");
+	td_par_free(td);
+	td_par_destroy(old, old_bits);
+	return -ENOMEM;
+}
+
+/**
+  * Limits the size of the tDisk to the capacity which is left for data
+  * if every stripe needs P blocks on different disks for the parity.
+  * The cache reserve (percent_cache of every device) is kept free on top
+  * of the parity. The sectors which are cut off become cache sectors.
+  * Without limit only the capacity is calculated (par_usable), the
+  * size stays as it is (the size of a known tDisk comes from its header).
+ **/
+static void td_par_apply_capacity(struct tdisk *td, bool limit)
+{
+	u64 *blocks;
+	unsigned int d;
+	unsigned int width = 0;
+	u64 usable;
+	u64 target = 0;
+	u64 cache = 0;
+	u64 total_entries;
+
+	if(!td->par_parity)return;
+
+	blocks = kmalloc_array(TDISK_MAX_PHYSICAL_DISKS, sizeof(u64), GFP_KERNEL);
+	if(!blocks)
+	{
+		printk(KERN_ERR "tDisk: Not enough memory to calculate the parity capacity\n");
+		return;
+	}
+
+	for(d = 0; d < td->internal_devices_count; ++d)
+	{
+		u64 size = td->internal_devices[d].size_blocks;
+
+		blocks[d] = size - div64_u64(size * td->percent_cache, 100);
+		target += blocks[d];
+		cache += size - blocks[d];
+	}
+
+	usable = td_par_usable(blocks, td->internal_devices_count, td->par_parity, td->par_width, &width);
+	kfree(blocks);
+	//The headroom (see parity_headroom)
+	usable -= div64_u64(usable * min(READ_ONCE(td_parity_headroom), 50u), 100);
+	td->par_usable = usable;
+
+	if(!limit)
+	{
+		td->par_cache_end = td->size_blocks + cache;
+		return;
+	}
+
+	//The visible size is what is left of all devices (without the cache reserve)
+	//if the parity is reserved. The other sectors are cache sectors.
+	if(usable < target)target = usable;
+	total_entries = td->size_blocks + td->cache_sectors;
+	if(target > total_entries)target = total_entries;
+	td->size_blocks = target;
+	td->cache_sectors = total_entries - target;
+	td->par_cache_end = td->size_blocks + cache;
+
+	printk(KERN_INFO "tDisk: parity P=%u, stripe width %u (best %u): %llu blocks usable for data\n", td->par_parity, td->par_width, width, td->size_blocks);
+}
+
+/**
+  * Returns true if the index of one of the devices is older than the
+  * one of the tDisk
+ **/
+static bool td_any_stale(struct tdisk *td)
+{
+	tdisk_index i;
+
+	for(i = 1; i <= td->internal_devices_count; ++i)
+		if(td->internal_devices[i-1].stale)return true;
+
+	return false;
+}
+
+/**
   * Checks if the given disk header is compatible with the current driver.
   * It returns one of the following values:
   *  - 0 if the header is compatible (current driver version is higher or equal)
@@ -683,10 +1903,22 @@ static void td_measure_device_performance(struct td_internal_device *device, lof
   *    current driver. It may be compatible...
   *  - -2 if the the header was from a driver with a greater major version than the
   *    current driver. It may be compatible but probably not...
+  *  - -3 if the on-disk format is not supported
+  *  - -4 if the checksum of the header is wrong
  **/
 static int td_is_compatible_header(struct tdisk *td, struct tdisk_header *header)
 {
 	if(strcmp(header->driver_name, DRIVER_NAME " \x44\x61\x6E\x6B\x65 \x56\x61\x74\x65\x72\x6C\x65") != 0)return 1;
+
+	//Format 2 has no checksum (par.format is 0)
+	if(header->par.format != 0)
+	{
+		struct tdisk_header copy = *header;
+
+		if(header->par.format != TD_PAR_FORMAT)return -3;
+		copy.par.crc = 0;
+		if(td_crc32(0, &copy, sizeof(copy)) != header->par.crc)return -4;
+	}
 
 	if(header->major_version == DRIVER_MAJOR_VERSION)
 	{
@@ -709,7 +1941,20 @@ static int td_read_header(struct tdisk *td, struct td_internal_device *device, s
 	if(error)return error;
 
 	//printk(KERN_DEBUG "tDisk: Header: driver: %s, minor: %u, major: %u\n", header->driver_name, header->major_version, header->minor_version);
-	switch(td_is_compatible_header(td, header))
+	error = td_is_compatible_header(td, header);
+	//Formatting the device is what the user wants, so its old header doesn't matter
+	if((error == -3 || error == -4) && format)error = 1;
+	if(error == -3)
+	{
+		printk(KERN_ERR "tDisk: The device has an unsupported on-disk format (%u)\n", header->par.format);
+		return -EPROTONOSUPPORT;
+	}
+	if(error == -4)
+	{
+		printk(KERN_ERR "tDisk: The checksum of the device header is wrong. The device is damaged, add it with format to use it as a new device\n");
+		return -EILSEQ;
+	}
+	switch(error)
 	{
 	case 1:
 		//Entirely new disk.
@@ -774,6 +2019,7 @@ static int td_write_header(struct td_internal_device *device, struct tdisk_heade
 	header->driver_name[sizeof(header->driver_name)-1] = 0;
 	header->major_version = DRIVER_MAJOR_VERSION;
 	header->minor_version = DRIVER_MINOR_VERSION;
+	td_par_seal_header(header);
 
 	ret = write_data(device, header, 0, sizeof(struct tdisk_header));
 
@@ -802,9 +2048,43 @@ static void td_write_all_headers(struct tdisk *td)
 		header.blocksize = td->blocksize;
 		header.size_blocks = td->size_blocks;
 		header.current_max_sectors = td->max_sectors;
+		td_fill_par_header(td, &header, device);
 
 		td_write_header(device, &header);
 		td_write_all_indices(td, device);
+		td_par_write_regions(td, device);
+		flush_device(device);
+		device->stale = false;
+	}
+
+	//The stripe table and the dirty bitmap are on all devices now
+	td_par_regions_written(td);
+}
+
+/**
+  * Writes only the headers (e.g. with a new generation) to all devices
+  * which are ready. The indices and the stripe table stay as they are.
+ **/
+static void td_write_headers(struct tdisk *td)
+{
+	tdisk_index i;
+
+	for(i = 1; i <= td->internal_devices_count; ++i)
+	{
+		struct td_internal_device *device = &td->internal_devices[i-1];
+		struct tdisk_header header;
+
+		if(!device_is_ready(device))continue;
+
+		memset(&header, 0, sizeof(header));
+		header.disk_index = i;
+		header.performance = device->performance;
+		header.blocksize = td->blocksize;
+		header.size_blocks = td->size_blocks;
+		header.current_max_sectors = td->max_sectors;
+		td_fill_par_header(td, &header, device);
+
+		td_write_header(device, &header);
 		flush_device(device);
 	}
 }
@@ -894,6 +2174,9 @@ static sector_t td_find_sector_for_better_performance(struct tdisk *td, sector_t
 		if(td->indices[current_sector].disk == disk ||
 			SECTOR_USED(td->indices[current_sector].access))continue;
 
+		//Blocks of the parity are not free
+		if(td_par_lstate(td, current_sector) != TD_LS_FREE)continue;
+
 		for(j = 0; j < td->internal_devices_count && better_devices[j] != 0; ++j)
 		{
 			//Original sector is better than current sector
@@ -945,6 +2228,8 @@ static void td_initial_optimization(struct tdisk *td, sector_t sector, struct se
 
 	swap(td->indices[better_sector].disk, td->indices[sector].disk);
 	swap(td->indices[better_sector].sector, td->indices[sector].sector);
+	td_par_sector_moved(td, sector, td->indices[better_sector].disk, td->indices[sector].disk);
+	td_par_sector_moved(td, better_sector, td->indices[sector].disk, td->indices[better_sector].disk);
 
 	td_write_index_to_disk(td, sector, td->indices[sector].disk);
 	td_write_index_to_disk(td, better_sector, td->indices[sector].disk);
@@ -985,7 +2270,8 @@ static struct td_internal_device* td_map_position(struct tdisk *td, loff_t pos_b
 	}
 
 #ifdef USE_INITIAL_OPTIMIZATION
-	if(!SECTOR_USED(physical_sector.access))
+	//With parity the new data was spread over the disks already (td_par_prepare_request)
+	if(!SECTOR_USED(physical_sector.access) && !td->par)
 	{
 		//If the sector is not yet used we can try to find a
 		//faster disk to gain some performance
@@ -1029,6 +2315,13 @@ static int td_do_disk_operation(struct tdisk *td, struct request *rq)
 	//Handle flush operations
 	if(rq_is_flush(rq))
 		return td_flush_devices(td);
+
+	//The stripes of the blocks which change are dirty before they are written
+	{
+		int prepare = td_par_prepare_request(td, rq);
+
+		if(prepare)return prepare;
+	}
 
 	//Normal file operations
 	rq_for_each_segment(segment, rq, iter)
@@ -1110,7 +2403,7 @@ static void async_request_callback(void *private_data, long ret)
 	if(ret < 0)printk_ratelimited(KERN_ERR "tDisk: Async disk error: %ld\n", ret);
 
 	atomic_dec(&td->async_inflight);
-	blk_mq_end_request(rq, (ret < 0) ? BLK_STS_IOERR : BLK_STS_OK);
+	blk_mq_end_request(rq, (ret == -ENOSPC) ? BLK_STS_NOSPC : ((ret < 0) ? BLK_STS_IOERR : BLK_STS_OK));
 }
 
 /**
@@ -1126,8 +2419,17 @@ static void td_do_disk_operation_async(struct tdisk *td, struct request *rq)
 	loff_t pos_byte = (loff_t)blk_rq_pos(rq) << 9;
 	struct multi_aio_data *multi_data;
 
+	//The parity: admission, dirty bits. It may wait until the requests in flight are finished
+	int prepare = rq_is_flush(rq) ? 0 : td_par_prepare_request(td, rq);
+
 	//The optimizer must not move sectors while requests are in flight
 	atomic_inc(&td->async_inflight);
+
+	if(prepare)
+	{
+		async_request_callback(rq, prepare);
+		return;
+	}
 
 	//Flush operations are done synchronously
 	if(rq_is_flush(rq))
@@ -1234,7 +2536,7 @@ static int td_get_max_sectors_header_increase(struct tdisk *td, sector_t max_sec
 	}
 	
 
-	new_header_size = (size_t)td_header_blocks(td->index_offset_byte, max_sectors, sizeof(struct sector_index), td->blocksize);
+	new_header_size = (size_t)td_par_header_blocks(td->index_offset_byte, max_sectors, sizeof(struct sector_index), td->par_width, td->blocksize);
 
 	return (int)(new_header_size - td->header_size);
 }
@@ -1253,6 +2555,20 @@ static void td_reset_sectors(struct tdisk *td)
 	td->size_blocks = 0;
 	td->cache_sectors = 0;
 	td->internal_devices_count = 0;
+	td->generation = 0;
+	td->par_usable = 0;
+	td->par_cache_end = 0;
+	vfree(td->par_loaded);
+	td->par_loaded = NULL;
+	vfree(td->par_loaded_bits);
+	td->par_loaded_bits = NULL;
+	td_par_free(td);
+	if(td->par_from_header)
+	{
+		td->par_parity = 0;
+		td->par_width = 0;
+		td->par_from_header = false;
+	}
 
 	//Back to the state of a new, empty tDisk
 	if(td_set_max_sectors(td, 0) < 0)
@@ -1269,9 +2585,9 @@ static void td_reset_sectors(struct tdisk *td)
 static int td_set_max_sectors(struct tdisk *td, sector_t max_sectors)
 {
 	//Just casting and hoping that it was previously checked using td_get_max_sectors_header_increase
-	size_t new_header_size = (size_t)td_header_blocks(td->index_offset_byte, max_sectors, sizeof(struct sector_index), td->blocksize);
+	size_t new_header_size = (size_t)td_par_header_blocks(td->index_offset_byte, max_sectors, sizeof(struct sector_index), td->par_width, td->blocksize);
 
-	sector_t new_max_sectors = (sector_t)td_max_sectors_for_header(new_header_size, td->index_offset_byte, sizeof(struct sector_index), td->blocksize);
+	sector_t new_max_sectors = (sector_t)td_par_max_sectors_for_header(new_header_size, td->index_offset_byte, sizeof(struct sector_index), td->par_width, td->blocksize);
 
 	struct sector_index *new_indices;
 	int ret;
@@ -1532,6 +2848,8 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 	int index_operation_to_do;
 	bool first_device = (td->internal_devices_count == 0);
 	int additional_sectors;
+	bool newer = false;
+	bool older = false;
 
 	//Check for disk limit
 	if(td->internal_devices_count == TDISK_MAX_PHYSICAL_DISKS)
@@ -1630,6 +2948,15 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 	//the optimizer is paused until the device is added.
 	td_quiesce(td, &quiesce);
 
+	//A new device changes the split of the logical sectors into visible
+	//sectors, cache and parity reserve
+	if(index_operation_to_do == WRITE && td->par && td->par->used_stripes)
+	{
+		printk(KERN_ERR "tDisk: Adding a new device to a tDisk with parity is not implemented yet\n");
+		error = -EOPNOTSUPP;
+		goto out_unquiesce_putf;
+	}
+
 	//Calculate new max_sectors of tDisk
 	if(index_operation_to_do == WRITE)
 	{
@@ -1658,6 +2985,9 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 			if(header.current_max_sectors != new_max_sectors)printk(KERN_WARNING "tDisk: max_sectors of the individual devices don't match: %llu != %llu\n", new_max_sectors, header.current_max_sectors);
 			if(header.size_blocks != td->size_blocks)printk(KERN_WARNING "tDisk: size_blocks of the individual devices don't match: %llu != %llu\n", td->size_blocks, header.size_blocks);
 		}
+
+		error = td_par_adopt_header(td, &header, first_device);
+		if(error)goto out_unquiesce_putf;
 
 		if(header.current_max_sectors > new_max_sectors)new_max_sectors = header.current_max_sectors;
 		if(header.size_blocks > td->size_blocks)td->size_blocks = header.size_blocks;
@@ -1760,6 +3090,7 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		header.blocksize = td->blocksize;
 		header.size_blocks = td->size_blocks;
 		header.current_max_sectors = td->max_sectors;
+		td_fill_par_header(td, &header, &new_device);
 		td_write_header(&new_device, &header);
 
 		//Write indices. The indices of the other devices are written after
@@ -1780,6 +3111,24 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 			goto out_unquiesce_putf;
 		}
 
+		//The index of the disk with the highest generation is right
+		newer = header.par.generation > td->generation;
+		older = header.par.generation < td->generation;
+		if(newer)
+		{
+			tdisk_index other;
+
+			printk(KERN_WARNING "tDisk: The device %u is newer (generation %u) than the others (%u). Its index is used\n", header.disk_index, header.par.generation, td->generation);
+			//The devices which are present have an outdated index and need to be rewritten
+			for(other = 1; other <= td->internal_devices_count; ++other)
+				if(device_is_ready(&td->internal_devices[other-1]))td->internal_devices[other-1].stale = true;
+		}
+		if(older)
+		{
+			printk(KERN_WARNING "tDisk: The device %u is outdated (generation %u, current %u). Its index is replaced\n", header.disk_index, header.par.generation, td->generation);
+			new_device.stale = true;
+		}
+
 		//Now comparing all sector indices
 		for(sector = 0; sector < td->max_sectors; ++sector)
 		{
@@ -1788,7 +3137,7 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 			{
 				//We have the rule that if the index doesn't match, each disk
 				//has priority of it's own index
-				if(physical_sector[sector].disk == header.disk_index)
+				if(newer || (!older && physical_sector[sector].disk == header.disk_index))
 				{
 					//Replace index value
 					td_perform_index_operation(td, WRITE, sector, &physical_sector[sector], false, false);
@@ -1800,6 +3149,12 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 		new_device.move_help_sector = find_move_help_sector(td, header.disk_index, new_device.size_blocks+1);
 
 		vfree(physical_sector);
+		if(newer)
+		{
+			td->generation = header.par.generation;
+			td_par_read_regions(td, &new_device, true);
+		}
+		else td_par_read_regions(td, &new_device, false);
 		break;
 	case READ:
 		//reading all indices from disk
@@ -1814,6 +3169,7 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 			if(td->indices[sector].disk != 0 && sector >= td->size_blocks)
 				td->cache_sectors++;
 		}
+		td_par_read_regions(td, &new_device, true);
 		new_device.move_help_sector = find_move_help_sector(td, header.disk_index, new_device.size_blocks+1);
 		if(td->size_blocks == 0)
 		{
@@ -1915,7 +3271,19 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 	printk(KERN_DEBUG "tDisk: new physical disk %u: size: %llu bytes. Logical size(%llu)\n", header.disk_index, device_size, td->size_blocks*td->blocksize);
 
 	//A new device changes size, index and header of all devices
-	if(index_operation_to_do == WRITE)td_write_all_headers(td);
+	if(index_operation_to_do == WRITE)td_par_apply_capacity(td, true);
+	else if(td_is_ready(td))td_par_apply_capacity(td, false);
+
+	if(td_is_ready(td))
+	{
+		//The tDisk is assembled
+		td_par_build(td);
+		td->generation++;
+		kick_worker_timeout(&td->worker_timeout);
+	}
+
+	if(index_operation_to_do == WRITE || (td_is_ready(td) && td_any_stale(td)))td_write_all_headers(td);
+	else if(td_is_ready(td))td_write_headers(td);
 
 	td_unquiesce(td, &quiesce);
 
@@ -1948,6 +3316,14 @@ static int td_add_disk(struct tdisk *td, blk_mode_t mode, struct block_device *b
 	//Only used when the first device couldn't be loaded
 	td_reset_sectors(td);
  out_unquiesce_putf:
+	if(first_device && td->internal_devices_count == 0 && td->par_from_header)
+	{
+		//The configuration of the device which couldn't be added
+		td->par_parity = 0;
+		td->par_width = 0;
+		td->par_from_header = false;
+		td->generation = 0;
+	}
 	td_unquiesce(td, &quiesce);
  out_putf:
 #ifdef USE_FILES
@@ -1979,6 +3355,12 @@ static int td_remove_disk(struct tdisk *td, tdisk_index disk)
 	struct td_quiesce_state quiesce;
 
 	printk(KERN_DEBUG "tDisk: Removing internal device %u\n", disk);
+
+	if(td->par_parity)
+	{
+		printk(KERN_WARNING "tDisk: Removing a device of a tDisk with parity is not implemented yet\n");
+		return -EOPNOTSUPP;
+	}
 
 	if(disk == 0 || disk > td->internal_devices_count || !device_is_ready(&td->internal_devices[disk-1]))
 	{
@@ -2365,6 +3747,109 @@ static int td_get_debug(struct tdisk *td, struct tdisk_debug_info __user *arg)
 }
 
 /**
+  * Collects the parity status. Runs in the worker thread.
+ **/
+static int td_call_get_parity_status(struct tdisk *td, void *arg)
+{
+	struct tdisk_parity_info *info = arg;
+	unsigned int d;
+
+	memset(info, 0, sizeof(*info));
+	info->parity = td->par_parity;
+	info->width = td->par_width;
+	info->format = TD_PAR_FORMAT;
+	info->generation = td->generation;
+	info->usable_blocks = td->par_parity ? td->par_usable : td->size_blocks;
+	info->devices = td->internal_devices_count;
+
+	for(d = 0; d < td->internal_devices_count; ++d)
+	{
+		u8 state = td->internal_devices[d].par_state;
+
+		if(!device_is_ready(&td->internal_devices[d]))state = TD_PAR_DEV_MISSING;
+		info->device_state[d] = state;
+		if(state != TD_PAR_DEV_OK)info->degraded = 1;
+	}
+
+	if(td->par)
+	{
+		info->max_stripes = td->par->max_stripes;
+		info->used_stripes = td->par->used_stripes;
+		for(d = 0; d < td->par->ndisks; ++d)info->pending_blocks += td->par->disk[d].pending;
+		info->dirty_groups = td->par_dirty_groups;
+		info->stripes_computed = td->par_stripes_computed;
+		info->work_pending = td_par_has_work(td) ? 1 : 0;
+	}
+
+	return 0;
+}
+
+static int td_get_parity_status(struct tdisk *td, struct tdisk_parity_info __user *arg)
+{
+	struct tdisk_parity_info info;
+	int ret;
+
+	ret = td_worker_call(td, td_call_get_parity_status, &info);
+	if(ret)return ret;
+
+	if(copy_to_user(arg, &info, sizeof(info)) != 0)
+		return -EFAULT;
+
+	return 0;
+}
+
+/**
+  * Sets the parity configuration. This is only possible as long as no
+  * device was added: the layout of the header area depends on it.
+ **/
+static int td_set_parity(struct tdisk *td, struct tdisk_parity_config __user *arg)
+{
+#ifdef USE_PARITY
+	struct tdisk_parity_config config;
+	struct td_quiesce_state quiesce;
+
+	if(copy_from_user(&config, arg, sizeof(config)) != 0)
+		return -EFAULT;
+
+	if(td->internal_devices_count != 0)
+	{
+		printk(KERN_WARNING "tDisk: The parity can only be configured before the first device is added\n");
+		return -EBUSY;
+	}
+
+	if(config.parity > TD_PAR_MAX_PARITY)return -EINVAL;
+	if(config.parity > 2)
+	{
+		printk(KERN_WARNING "tDisk: Only a parity of 0, 1 or 2 is implemented\n");
+		return -EOPNOTSUPP;
+	}
+
+	if(config.parity == 0)config.width = 0;
+	else
+	{
+		if(config.width == 0)config.width = 8;
+		if(config.width <= config.parity || config.width > TD_PAR_MAX_WIDTH)
+		{
+			printk(KERN_WARNING "tDisk: Invalid stripe width %u for a parity of %u (maximum %u)\n", config.width, config.parity, TD_PAR_MAX_WIDTH);
+			return -EINVAL;
+		}
+	}
+
+	td_quiesce(td, &quiesce);
+	td->par_parity = config.parity;
+	td->par_width = config.width;
+	td->par_from_header = false;
+	//The header area has a different layout now
+	td_reset_sectors(td);
+	td_unquiesce(td, &quiesce);
+
+	return 0;
+#else
+	return -EOPNOTSUPP;
+#endif //USE_PARITY
+}
+
+/**
   * This function handles all ioctl coming from userspace
  **/
 static int td_ioctl(struct block_device *bdev, blk_mode_t mode, unsigned int cmd, unsigned long arg)
@@ -2389,6 +3874,12 @@ static int td_ioctl(struct block_device *bdev, blk_mode_t mode, unsigned int cmd
 		break;
 	case TDISK_GET_SECTOR_INDICES:
 		err = td_get_sector_indices(td, (struct sector_info_request __user *) arg);
+		break;
+	case TDISK_GET_PARITY_STATUS:
+		err = td_get_parity_status(td, (struct tdisk_parity_info __user *) arg);
+		break;
+	case TDISK_SET_PARITY:
+		err = td_set_parity(td, (struct tdisk_parity_config __user *) arg);
 		break;
 	case TDISK_CLEAR_ACCESS_COUNT:
 		err = td_clear_access_count(td);
@@ -2430,6 +3921,8 @@ static int td_compat_ioctl(struct block_device *bdev, blk_mode_t mode, unsigned 
 	case TDISK_GET_DEVICE_INFO:
 	case TDISK_GET_SECTOR_INDEX:
 	case TDISK_GET_SECTOR_INDICES:
+	case TDISK_GET_PARITY_STATUS:
+	case TDISK_SET_PARITY:
 	case TDISK_CLEAR_ACCESS_COUNT:
 	case TDISK_GET_DEBUG_INFO:
 	case CDROM_GET_CAPABILITY:
@@ -2646,10 +4139,17 @@ static enum worker_status td_queue_work(void *private_data, struct kthread_work 
 	{
 		struct td_command *cmd = container_of(work, struct td_command, td_work);
 		int ret = 0;
+		//td_flush sends a request without data when the tDisk is closed (a barrier).
+		//It is no activity of the user, so the background work is not delayed by it
+		bool barrier = req_op(cmd->rq) == REQ_OP_DRV_OUT;
+		enum worker_status status = barrier ? next_primary_work_idle : next_primary_work;
 
 		//The access counts change with every request, so the
 		//optimizer has something to do afterwards
-		td->opt_dirty = true;
+		if(!barrier)td->opt_dirty = true;
+
+		//Parity which waits for too long is also calculated while the tDisk is busy
+		if(td_par_overdue(td))td_par_work(td, max(1u, READ_ONCE(td_parity_batch)));
 
 		if(rq_is_write(cmd->rq) && (td->flags & TD_FLAGS_READ_ONLY))
 			ret = -EIO;
@@ -2660,7 +4160,7 @@ static enum worker_status td_queue_work(void *private_data, struct kthread_work 
 #ifdef ASYNC_OPERATIONS
 			//The request is completed asynchronously
 			td_do_disk_operation_async(td, cmd->rq);
-			return next_primary_work;
+			return status;
 #else
 			ret = td_do_disk_operation(td, cmd->rq);
 #endif //ASYNC_OPERATIONS
@@ -2674,14 +4174,13 @@ static enum worker_status td_queue_work(void *private_data, struct kthread_work 
 	#else
 		//We don't register a .complete handler, therefore the request
 		//must be finished directly with its status
-		blk_mq_end_request(cmd->rq, ret ? BLK_STS_IOERR : BLK_STS_OK);
+		blk_mq_end_request(cmd->rq, (ret == -ENOSPC) ? BLK_STS_NOSPC : (ret ? BLK_STS_IOERR : BLK_STS_OK));
 	#endif //LINUX_VERSION_CODE <= KERNEL_VERSION(4,1,14)
 
-		return next_primary_work;
+		return status;
 	}
 	else
 	{
-#ifdef MOVE_SECTORS
 		bool modifying;
 
 		//Return if there are no devices attached yet
@@ -2692,10 +4191,20 @@ static enum worker_status td_queue_work(void *private_data, struct kthread_work 
 		modifying = td->modifying;
 		spin_unlock(&td->tdisk_lock);
 
-		//We can't optimize the tDisk while it is being modified.
+		//We can't work on the tDisk while it is being modified.
 		//Returning secondary_work_finished so the thread goes to sleep
 		if(modifying)return secondary_work_finished;
 
+#ifdef MOVE_SECTORS
+		//A plan of the optimizer (at most TD_OPT_CANDIDATES swaps) is finished first,
+		//so the parity of the moved blocks is calculated and written once for all of them
+		if(td->opt && td->opt->plan_next < td->opt->plan_count)return td_optimize_step(td);
+#endif //MOVE_SECTORS
+
+		//Calculating the parity has priority over moving sectors
+		if(td_par_work(td, 8 * max(1u, READ_ONCE(td_parity_batch))))return secondary_work_to_do;
+
+#ifdef MOVE_SECTORS
 		//No work to do. This means we have reached the timeout
 		//and have now the opportunity to organize the sectors.
 		return td_optimize_step(td);
@@ -2826,6 +4335,8 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 	err = -ENOMEM;
 	td->opt = kzalloc(sizeof(struct td_opt_state), GFP_KERNEL);
 	if(!td->opt)goto out_free_disk;
+	td->opt->swap_ok = td_par_swap_ok_cb;
+	td->opt->swap_ctx = td;
 #endif //MOVE_SECTORS
 
 	//The worker needs the number for its name
@@ -2966,6 +4477,9 @@ int tdisk_remove(struct tdisk *td)
 
 	vfree(td->opt_dev);
 	kfree(td->opt);
+	td_par_free(td);
+	vfree(td->par_loaded);
+	vfree(td->par_loaded_bits);
 	vfree(td->indices);
 	kfree(td);
 

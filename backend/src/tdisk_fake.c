@@ -213,6 +213,25 @@ int tdisk_get_debug_info(const char *device, uint64_t current_id, struct f_tdisk
 	return 0;
 }
 
+int tdisk_get_parity_status(const char *device, struct f_parity_info *out)
+{
+	UNUSED(device);
+	memset(out, 0, sizeof(*out));
+	out->parity = 1;
+	out->width = 8;
+	out->format = 3;
+	out->devices = 3;
+	return 0;
+}
+
+int tdisk_set_parity(const char *device, unsigned int parity, unsigned int width)
+{
+	UNUSED(device);
+	UNUSED(parity);
+	UNUSED(width);
+	return 0;
+}
+
 unsigned int get_measure_records_shift()
 {
 	return 14;

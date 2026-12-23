@@ -15,7 +15,7 @@
 
 #define DRIVER_NAME "tDisk"
 #define DRIVER_MAJOR_VERSION 2
-#define DRIVER_MINOR_VERSION 0
+#define DRIVER_MINOR_VERSION 1
 
 #define TO_XSTRING(s) TO_STRING(s)
 #define TO_STRING(s) #s
@@ -193,6 +193,62 @@ struct tdisk_info {
 };
 
 
+/**
+ * Parity configuration of a tDisk (TDISK_SET_PARITY). It can only be set
+ * as long as no device was added. width is the maximum stripe width
+ * (data + parity blocks), 0 selects the default. parity = 0 disables the
+ * parity.
+ **/
+struct tdisk_parity_config
+{
+	__u32 parity;
+	__u32 width;
+}; //end struct tdisk_parity_config
+
+/** State of an internal device (TDISK_GET_PARITY_STATUS) **/
+enum tdisk_device_state
+{
+	tdisk_device_ok = 0,
+	tdisk_device_failed = 1,
+	tdisk_device_missing = 2,
+}; //end enum tdisk_device_state
+
+/**
+ * Parity status (TDISK_GET_PARITY_STATUS)
+ **/
+struct tdisk_parity_info
+{
+	/** P, 0 = no parity **/
+	__u32 parity;
+	/** Maximum stripe width **/
+	__u32 width;
+	/** On-disk format and generation of the metadata **/
+	__u32 format;
+	__u32 generation;
+	/** Amount of blocks which can be used for data with the current disks **/
+	__u64 usable_blocks;
+	/** Size of the stripe table and amount of stripes in use **/
+	__u64 max_stripes;
+	__u64 used_stripes;
+	/** Blocks with data which are not part of a stripe yet **/
+	__u64 pending_blocks;
+	/** Groups of the write intent bitmap which are dirty (parity needs to be recalculated) **/
+	__u64 dirty_groups;
+	/** Non-zero if a device failed or is missing **/
+	__u32 degraded;
+	/** Amount of internal devices (valid entries of device_state) **/
+	__u32 devices;
+	/** Scrub: progress (stripes) and found errors **/
+	__u64 scrub_position;
+	__u64 scrub_errors;
+	/** Stripes whose parity was calculated since the tDisk was assembled **/
+	__u64 stripes_computed;
+	/** enum tdisk_device_state of each device (index = disk - 1) **/
+	__u8 device_state[256];
+	/** Non-zero while the background work of the parity has something to do **/
+	__u32 work_pending;
+}; //end struct tdisk_parity_info
+
 /****************** tDisk debugging *****************/
 
 /**
@@ -238,6 +294,8 @@ struct tdisk_debug_info
 #define TDISK_GET_DEBUG_INFO			0x4C06
 #define TDISK_REMOVE_DISK				0x4C07
 #define TDISK_GET_SECTOR_INDICES		0x4C08
+#define TDISK_GET_PARITY_STATUS			0x4C09
+#define TDISK_SET_PARITY				0x4C0A
 
 // /dev/td-control interface
 #define TDISK_CTL_ADD			0x4C80

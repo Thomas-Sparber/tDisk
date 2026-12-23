@@ -40,6 +40,9 @@
 enum worker_status
 {
 	next_primary_work,
+	//Primary work which doesn't count as activity: the time until the
+	//secondary work starts is not reset (e.g. a barrier without data)
+	next_primary_work_idle,
 	secondary_work_finished,
 	secondary_work_to_do
 }; //end enum worker_status
@@ -69,6 +72,8 @@ struct worker_timeout_data
 	long secondary_work_delay;
 	void *private_data;
 	enum worker_status(*work_func)(void*,struct kthread_work*);
+	//Set by kick_worker_timeout: the worker looks for secondary work again
+	bool kick;
 }; //end struct worker timeout data
 
 /**
@@ -94,5 +99,10 @@ struct task_struct* start_worker_timeout(struct worker_timeout_data *data, const
 void enqueue_work(struct worker_timeout_data *data, struct kthread_work *work);
 
 void flush_kthread_worker_timeout(struct worker_timeout_data *data);
+/**
+  * Wakes up the worker so it looks for secondary work (after the idle
+  * timeout), even if it went to sleep because there was none
+ **/
+void kick_worker_timeout(struct worker_timeout_data *data);
 
 #endif //WORKER_TIMEOUT_H

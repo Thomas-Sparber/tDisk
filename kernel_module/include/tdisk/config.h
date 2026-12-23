@@ -87,6 +87,14 @@
 #endif
 
 /**
+  * Defines whether parity is supported (see tdisk_parity.h). Without it
+  * a tDisk always has P = 0 and disks which use parity are rejected.
+ **/
+#ifndef TD_NO_PARITY
+#define USE_PARITY
+#endif
+
+/**
   * Defines whether the file operations of a request are submitted
   * asynchronously. This only makes a difference for internal devices
   * which support asynchronous I/O (e.g. files opened with O_DIRECT)

@@ -42,6 +42,16 @@ the time is spent on the devices.
 | Bytes per block | ~51 | 6 | |
 | Example: 1 TiB with 16 KiB blocks | ~3.4 GB | ~0.4 GB | |
 
+## Memory with parity
+Parity (see README) needs additional memory. The numbers are independent of
+the stripe width (the stripe table has about 1.25 stripes per `width` blocks
+with `width` members of 5 bytes):
+| | per block | 1 TiB with 16 KiB blocks | 1 TiB with 64 KiB blocks |
+|---|---:|---:|---:|
+| sector index (RAM and every device) | 6 B | 0.4 GB | 0.1 GB |
+| state of every logical sector (RAM) | 5 B | 0.3 GB | 0.1 GB |
+| stripe table (RAM and every device) | 6.25 B | 0.4 GB | 0.1 GB |
+| **total RAM with parity** | **17.25 B** | **1.1 GB** | **0.3 GB** |
 ## Optimizer
 
 For each scenario the benchmark waits until the optimizer is idle and

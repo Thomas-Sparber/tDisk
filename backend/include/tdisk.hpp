@@ -38,6 +38,7 @@ namespace c
 
 using c::f_device_performance;
 using c::f_internal_device_info;
+using c::f_parity_info;
 using c::f_tdisk_debug_info;
 using c::f_internal_device_type;
 using c::f_sector_index;
@@ -295,6 +296,17 @@ public:
 	f_internal_device_info getDeviceInfo(unsigned int device) const;
 
 	/**
+	  * Returns the parity status of the tDisk
+	 **/
+	f_parity_info getParityStatus() const;
+
+	/**
+	  * Sets the parity configuration of the tDisk. It is only possible
+	  * before the first device is added. A width of 0 selects the default.
+	 **/
+	void setParity(unsigned int parity, unsigned int width) const;
+
+	/**
 	  * Returns the device info about all internal devices
 	 **/
 	std::vector<f_internal_device_info> getAllDeviceInfo() const
@@ -383,6 +395,11 @@ template <> void createResultString(std::ostream &ss, const f_internal_device_in
   * Stringifies the given f_tdisk_debug_info using the given format
  **/
 template <> void createResultString(std::ostream &ss, const f_tdisk_debug_info &info, unsigned int hierarchy, const utils::ci_string &outputFormat);
+
+/**
+  * Stringifies the given f_parity_info using the given format
+ **/
+template <> void createResultString(std::ostream &ss, const f_parity_info &info, unsigned int hierarchy, const utils::ci_string &outputFormat);
 
 /**
   * Stringifies the given tDisk using the given format

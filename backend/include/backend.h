@@ -89,6 +89,14 @@ struct BackendResult* get_internal_devices_count(int argc, char *args[], struct 
   * C version of get_device_info. Look at the C++ version for more details.
  **/
 struct BackendResult* get_device_info(int argc, char *args[], struct Options *options);
+/**
+  * C version of parity_status. Look at the C++ version for more details.
+ **/
+struct BackendResult* parity_status(int argc, char *args[], struct Options *options);
+/**
+  * C version of set_parity. Look at the C++ version for more details.
+ **/
+struct BackendResult* set_parity(int argc, char *args[], struct Options *options);
 
 /**
   * C version of get_debug_info. Look at the C++ version for more details.

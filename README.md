@@ -50,6 +50,80 @@ tDisk keeps some free space on the fastest device (the cache reserve,
 `percent_cache`). Rarely used blocks are moved down to slower devices
 during idle time, so there is always fast free space for new writes.
 
+## Parity (in development)
+tDisk gets an optional parity, similar to snapraid: the data is written first,
+the parity is calculated in idle time ("the data is always right"). It uses
+*flexible stripes*: disks can have any size and there are no dedicated parity
+disks. A stripe has up to `width - P` data sectors and `P` parity sectors, all
+stored on different disks.
+
+The stripes are made of logical sectors. The parity sectors are hidden logical
+sectors (the *parity reserve*, behind the visible sectors and the cache
+reserve), so the sector index manages where they are stored like for any other
+sector. When the optimizer moves a sector to another disk its content doesn't
+change, so the parity stays valid. The optimizer only has to keep the members
+of a stripe on different disks (two members of the same stripe may always
+change places, e.g. hot data on a slow disk with the parity of its stripe on a
+fast disk). The parity sectors count as cold, so they end up on the slow disks.
+
+Current state (phase 3 of the plan): the parity with P = 1 is calculated in the
+background. Failed devices, rebuild, scrub and P = 2 are not implemented yet,
+so the parity can't be used to restore data yet.
+ - `tdisk set_parity <tdisk> <P> [width]` sets the amount of parity sectors
+   per stripe (0, 1 or 2) and the maximum stripe width (default 8). It is only
+   possible while no device was added; the configuration is stored in the
+   header of every device.
+ - Capacity: with S stripes of the width w there must be at most one block per
+   disk and stripe, which is possible exactly if
+   `sum(min(blocks of disk d, S)) >= w * S`. The usable size is `S * (w - P)`
+   for the best width minus a headroom (`parity_headroom`, default 5 %), the
+   cache reserve stays free on top. The headroom is needed because the stripes
+   are built from the blocks where the data is. The size is shown when the
+   devices are added (`dmesg`) and by `tdisk parity_status <tdisk>`.
+ - No data stays unprotected: a write of a sector which gets data for the first
+   time is only accepted if the free parity reserve is enough for all blocks
+   which wait for their parity (in the worst case P per block). Otherwise the
+   parity work is done right away; if that doesn't help, the write fails with
+   `ENOSPC`. With the headroom this doesn't happen (in the test even without
+   headroom only 25 of 7304 blocks were refused, at the very end).
+ - Sectors which get data for the first time are spread over the disks
+   (`parity_spread`, default 1): the new data goes to the disk with the fewest
+   blocks waiting for their parity, so the stripes get `width - P` data
+   sectors. This replaces the initial optimization while the parity is used,
+   the optimizer moves hot data to the fast devices afterwards.
+ - Background work in the worker thread: calculate the parity of dirty
+   stripes, build stripes from pending sectors, move free parity reserve to the
+   disks where it is needed (rebalancing), merge stripes with fewer data
+   sectors (which frees their parity sectors; a member which is on a disk of the
+   other stripe is moved first). The optimizer runs afterwards.
+ - Write intent: before a member of a stripe is written (or the stripe is
+   merged) the dirty bit of the stripe is written to P+1 devices and flushed.
+   The bit is cleared only after the parity and the stripe table are on all
+   devices and they are flushed. After a crash all dirty stripes are
+   calculated again. If a device fails while its stripe is dirty, its content
+   in that stripe is lost.
+ - The stripe table is stored in chunks of 4 KiB with their own checksum: a
+   damaged chunk only loses the protection of its stripes (their data is
+   pending again).
+ - Module parameters: `parity_max_delay` (seconds, default 30): if blocks wait
+   longer for their parity, `parity_batch` stripes are also processed between
+   two requests while the tDisk is busy. `parity_batch` (default 16, eight times
+   as much when idle). `parity_placement` (default 1): new parity sectors
+   prefer slow disks. `parity_headroom` and `parity_spread`: see above.
+ - `tdisk parity_status <tdisk>` shows the stripes, pending blocks, dirty
+   groups, the calculated stripes and whether work is pending.
+ - The generation of the metadata grows with every assembly. If the devices
+   differ, the index of the device with the highest valid generation is used
+   and outdated devices are rewritten. A damaged header (checksum) is
+   rejected, headers of format 2 are still read.
+ - Adding a new device to or removing a device from a tDisk with parity is not
+   implemented yet.
+Memory with parity (about 17 bytes per block instead of 6): 6 bytes sector
+index, 5 bytes for the state of every logical sector and 6.25 bytes for the
+stripe table (the latter is also stored in the header area of every device).
+Choose the blocksize accordingly: 1 TiB with 64 KiB blocks need about 0.3 GB,
+with 16 KiB blocks about 1.1 GB. Build with `TD_NO_PARITY` to remove the
+feature.
 ## Plugins
 Plugins are userspace programs that act like a device, so a plugin can be
 anything that can store data. A plugin is a block device `/dev/ublkbN`
@@ -246,6 +320,15 @@ The following commands are available:
          - get_device_info
            Gets device information of the device with the given id. It needs
            the tDisk minornumber/path and device id as argument
+         - parity_status
+           Gets the parity status (configuration, capacity, stripes, state of the
+           devices) of the given tDisk. It needs the tDisk minornumber/path as
+           argument
+         - set_parity
+           Sets the parity of an empty tDisk (before the first device is added).
+           It needs the tDisk minornumber/path and the amount of parity blocks
+           per stripe (0, 1 or 2) as argument. The maximum stripe width is
+           optional (default 8)
          - get_debug_info
            Gets debug information about the given tDisk. It needs the tDisk
            minornumber/path and an optional current debug id to get the next

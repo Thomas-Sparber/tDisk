@@ -280,6 +280,11 @@ int tdisk_remove_disk(const char *device, unsigned int disk)
 	return ret;
 }
 
+/*
+ * The functions which only read information open the tDisk read only: closing a
+ * block device which was opened for writing makes udev probe it again (inotify
+ * IN_CLOSE_WRITE), which are requests to the tDisk.
+ */
 int tdisk_get_max_sectors(const char *device, uint64_t *out)
 {
 	int dev;
@@ -287,7 +292,7 @@ int tdisk_get_max_sectors(const char *device, uint64_t *out)
 
 	if(!check_td_control())return -ENODEV;
 
-	dev = open(device, O_RDWR);
+	dev = open(device, O_RDONLY);
 	if(dev < 0)return -EACCES;
 
 	struct tdisk_info info;
@@ -306,7 +311,7 @@ int tdisk_get_size_bytes(const char *device, uint64_t *out)
 
 	if(!check_td_control())return -ENODEV;
 
-	dev = open(device, O_RDWR);
+	dev = open(device, O_RDONLY);
 	if(dev < 0)return -EACCES;
 
 	struct tdisk_info info;
@@ -325,7 +330,7 @@ int tdisk_get_blocksize(const char *device, uint32_t *out)
 
 	if(!check_td_control())return -ENODEV;
 
-	dev = open(device, O_RDWR);
+	dev = open(device, O_RDONLY);
 	if(dev < 0)return -EACCES;
 
 	struct tdisk_info info;
@@ -345,7 +350,7 @@ int tdisk_get_sector_index(const char *device, uint64_t logical_sector, struct f
 
 	if(!check_td_control())return -ENODEV;
 
-	dev = open(device, O_RDWR);
+	dev = open(device, O_RDONLY);
 	if(dev < 0)return -EACCES;
 
 	temp.sector = logical_sector;
@@ -392,7 +397,7 @@ int tdisk_get_all_sector_indices(const char *device, struct f_sector_info **out,
 
 	if(!check_td_control())return -ENODEV;
 
-	dev = open(device, O_RDWR | O_CLOEXEC);
+	dev = open(device, O_RDONLY | O_CLOEXEC);
 	if(dev < 0)return -EACCES;
 
 	chunk = malloc(sizeof(struct sector_info) * SECTOR_INDICES_CHUNK);
@@ -512,7 +517,7 @@ int tdisk_get_internal_devices_count(const char *device, unsigned int *out)
 
 	if(!check_td_control())return -ENODEV;
 
-	dev = open(device, O_RDWR);
+	dev = open(device, O_RDONLY);
 	if(dev < 0)return -EACCES;
 
 	struct tdisk_info info;
@@ -532,7 +537,7 @@ int tdisk_get_device_info(const char *device, unsigned int disk, struct f_intern
 
 	if(!check_td_control())return -ENODEV;
 
-	dev = open(device, O_RDWR);
+	dev = open(device, O_RDONLY);
 	if(dev < 0)return -EACCES;
 
 	temp.disk = (tdisk_index)disk;
@@ -540,6 +545,68 @@ int tdisk_get_device_info(const char *device, unsigned int disk, struct f_intern
 	if(ret == 0)set_internal_device_info(out, &temp);
 
 	close(dev);
+
+	return ret;
+}
+
+int tdisk_get_parity_status(const char *device, struct f_parity_info *out)
+{
+	int dev;
+	int ret;
+	int saved_errno;
+	struct tdisk_parity_info temp;
+
+	if(!check_td_control())return -ENODEV;
+
+	dev = open(device, O_RDONLY);
+	if(dev < 0)return -EACCES;
+
+	memset(&temp, 0, sizeof(temp));
+	ret = ioctl(dev, TDISK_GET_PARITY_STATUS, &temp);
+	saved_errno = errno;
+	close(dev);
+	errno = saved_errno;
+	if(ret != 0)return ret;
+
+	memset(out, 0, sizeof(*out));
+	out->parity = temp.parity;
+	out->width = temp.width;
+	out->format = temp.format;
+	out->generation = temp.generation;
+	out->usable_blocks = temp.usable_blocks;
+	out->max_stripes = temp.max_stripes;
+	out->used_stripes = temp.used_stripes;
+	out->pending_blocks = temp.pending_blocks;
+	out->dirty_groups = temp.dirty_groups;
+	out->degraded = temp.degraded;
+	out->devices = temp.devices;
+	out->scrub_position = temp.scrub_position;
+	out->scrub_errors = temp.scrub_errors;
+	out->stripes_computed = temp.stripes_computed;
+	out->work_pending = temp.work_pending;
+	memcpy(out->device_state, temp.device_state, sizeof(out->device_state));
+
+	return 0;
+}
+
+int tdisk_set_parity(const char *device, unsigned int parity, unsigned int width)
+{
+	int dev;
+	int ret;
+	int saved_errno;
+	struct tdisk_parity_config config;
+
+	if(!check_td_control())return -ENODEV;
+
+	dev = open(device, O_RDWR);
+	if(dev < 0)return -EACCES;
+
+	config.parity = parity;
+	config.width = width;
+	ret = ioctl(dev, TDISK_SET_PARITY, &config);
+	saved_errno = errno;
+	close(dev);
+	errno = saved_errno;
 
 	return ret;
 }
@@ -552,7 +619,7 @@ int tdisk_get_debug_info(const char *device, uint64_t current_id, struct f_tdisk
 
 	if(!check_td_control())return -ENODEV;
 
-	dev = open(device, O_RDWR);
+	dev = open(device, O_RDONLY);
 	if(dev < 0)return -EACCES;
 
 	temp.id = current_id;

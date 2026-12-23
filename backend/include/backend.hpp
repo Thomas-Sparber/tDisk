@@ -170,6 +170,25 @@ namespace td
 	BackendResult get_device_info(const std::vector<std::string> &args, Options &options);
 
 	/**
+	  * Returns the parity status of the tDisk (parity, generation, usable
+	  * blocks, stripes, state of the devices).
+	  * Arguments:
+	  *  - tDisk minor number (e.g. 0) or path (e.g. /dev/td0)
+	  * @param options: The command options (e.g. output-format)
+	 **/
+	BackendResult parity_status(const std::vector<std::string> &args, Options &options);
+
+	/**
+	  * Sets the parity configuration of an empty tDisk (no device added yet).
+	  * Arguments:
+	  *  - tDisk minor number (e.g. 0) or path (e.g. /dev/td0)
+	  *  - Amount of parity blocks per stripe (0, 1 or 2)
+	  *  - Optional: maximum stripe width (default 8)
+	  * @param options: The command options
+	 **/
+	BackendResult set_parity(const std::vector<std::string> &args, Options &options);
+
+	/**
 	  * Returns debug information about the tdisk. When the current
 	  * debug id is given, then the next debug info is returned
 	  * @param args:

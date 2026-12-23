@@ -16,6 +16,7 @@
 #include "unit.h"
 
 static unsigned int hysteresis = 0;
+static bool (*opt_swap_ok)(const void *ctx, uint64_t a, uint64_t b) = NULL;
 
 struct sim
 {
@@ -83,6 +84,7 @@ static uint64_t sim_optimize(struct sim *s, uint64_t chunk, uint64_t max_rounds,
 		unsigned int i;
 		for(d = 0; d < s->devices; ++d)st->perf[d] = s->perf[d];
 		st->hysteresis = hysteresis;
+		st->swap_ok = opt_swap_ok;
 		td_opt_begin(st, dev, s->devices);
 		while(!td_opt_scan(st, s->indices, s->max_sectors, s->size_blocks, chunk));
 		rounds++;
@@ -347,6 +349,59 @@ static void test_unmapped(void)
 	free(s.indices);
 }
 
+/** Forbidden swaps: sectors whose numbers have the same remainder modulo 3 (like members of the same stripe) never change their disk with each other **/
+static uint64_t forbidden_count = 0;
+static bool swap_mod3(const void *ctx, uint64_t a, uint64_t b)
+{
+	(void)ctx;
+	if(a % 3 == b % 3)
+	{
+		forbidden_count++;
+		return false;
+	}
+	return true;
+}
+/** Sectors 0..99 are "pinned": they are never moved at all **/
+static bool swap_pinned(const void *ctx, uint64_t a, uint64_t b)
+{
+	(void)ctx;
+	return a >= 100 && b >= 100;
+}
+static void test_swap_ok(void)
+{
+	struct sim s;
+	uint64_t cap[3] = {200, 1000, 400};
+	uint64_t perf[3] = {900, 1, 50};
+	struct sector_index *before;
+	uint64_t i, swaps, moved = 0;
+	int same = 1;
+	sim_init(&s, 3, cap, perf, 10, 99);
+	before = malloc(sizeof(struct sector_index) * s.max_sectors);
+	memcpy(before, s.indices, sizeof(struct sector_index) * s.max_sectors);
+	opt_swap_ok = swap_pinned;
+	swaps = sim_optimize(&s, 100, 100000, NULL);
+	opt_swap_ok = NULL;
+	for(i = 0; i < s.max_sectors; ++i)
+	{
+		if(before[i].disk != s.indices[i].disk || before[i].sector != s.indices[i].sector)moved++;
+		if(i < 100 && (before[i].disk != s.indices[i].disk || before[i].sector != s.indices[i].sector))same = 0;
+	}
+	CHECK(same, "sectors which swap_ok refuses are never moved");
+	CHECK(moved > 100 && swaps > 50, "the other sectors are still optimized");
+	free(before);
+	free(s.indices);
+	//With a rule which refuses many pairs the optimizer still terminates
+	sim_init(&s, 3, cap, perf, 10, 98);
+	opt_swap_ok = swap_mod3;
+	{
+		uint64_t rounds = 0;
+		swaps = sim_optimize(&s, 100, 100000, &rounds);
+		CHECK(rounds < 100000, "the optimizer terminates with refused pairs");
+		CHECK(swaps > 50 && forbidden_count > 0, "pairs are refused and others swapped");
+	}
+	opt_swap_ok = NULL;
+	free(s.indices);
+}
 int main(void)
 {
 	uint64_t cap2[2] = {300, 3000};
@@ -374,5 +429,6 @@ int main(void)
 	test_hysteresis();
 	test_stale_plan();
 	test_unmapped();
+	test_swap_ok();
 	return unit_result("test_optimizer");
 }

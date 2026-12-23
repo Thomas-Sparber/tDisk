@@ -45,6 +45,8 @@ static int kthread_worker_fn_timeout(void *worker_ptr)
 	{
 		set_current_state(TASK_INTERRUPTIBLE);
 
+		if(xchg(&data->kick, false))current_timeout = data->timeout;
+
 		work = NULL;
 		spin_lock_irq(&data->lock);
 		if(!list_empty(&data->work))
@@ -69,6 +71,9 @@ static int kthread_worker_fn_timeout(void *worker_ptr)
 			{
 			case next_primary_work:
 				current_timeout = data->timeout;
+				break;
+			case next_primary_work_idle:
+				//The remaining time is kept
 				break;
 			case secondary_work_to_do:
 				//printk(KERN_DEBUG "tDisk worker: No more primary work\n");
@@ -111,6 +116,13 @@ void flush_kthread_worker_timeout(struct worker_timeout_data *data)
 	wait_for_completion(&fwork.done);
 }
 EXPORT_SYMBOL(flush_kthread_worker_timeout);
+
+void kick_worker_timeout(struct worker_timeout_data *data)
+{
+	WRITE_ONCE(data->kick, true);
+	wake_up_process(data->thread);
+}
+EXPORT_SYMBOL(kick_worker_timeout);
 
 void enqueue_work(struct worker_timeout_data *data, struct kthread_work *work)
 {

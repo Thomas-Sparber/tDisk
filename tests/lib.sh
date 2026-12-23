@@ -172,6 +172,19 @@ td_sector_field() { td get_sector_index "$1" "$2" | awk -v f="$3" '$1 == f { pri
 # td_device_field <tdisk> <device id> <field>
 td_device_field() { td get_device_info "$1" "$2" | awk -v f="$3" '$1 == f { print $3 }'; }
 
+# ---------------------------------------------------------------- parity
+# td_par_field <tdisk> <field>: prints a field of parity_status
+td_par_field() { td parity_status "$1" | awk -v f="$2" '$1 == f { print $3 }'; }
+# wait_parity_idle <tdisk> [timeout in s]: waits until the background work of the parity is finished
+# (no dirty stripes, nothing to put into stripes or to merge)
+wait_parity_idle() {
+	local i
+	for i in $(seq 1 $(( ${2:-60} * 2 ))); do
+		[ "$(td_par_field "$1" work_pending)" == "0" ] && [ "$(td_par_field "$1" dirty_groups)" == "0" ] && return 0
+		sleep 0.5
+	done
+	return 1
+}
 # --------------------------------------------------------- fake devices
 
 # Remove leftovers of a previously aborted run

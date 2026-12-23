@@ -27,6 +27,7 @@
 #include <linux/cdrom.h>
 #include <linux/compat.h>
 #include <linux/completion.h>
+#include <linux/crc32.h>
 #include <linux/delay.h>
 #include <linux/falloc.h>
 #include <linux/file.h>

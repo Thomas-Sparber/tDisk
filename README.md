@@ -73,24 +73,31 @@ so the parity can't be used to restore data yet.
    per stripe (0, 1 or 2) and the maximum stripe width (default 8). It is only
    possible while no device was added; the configuration is stored in the
    header of every device.
- - Capacity: with S stripes of the width w there must be at most one block per
-   disk and stripe, which is possible exactly if
-   `sum(min(blocks of disk d, S)) >= w * S`. The usable size is `S * (w - P)`
-   for the best width minus a headroom (`parity_headroom`, default 5 %), the
-   cache reserve stays free on top. The headroom is needed because the stripes
-   are built from the blocks where the data is. The size is shown when the
-   devices are added (`dmesg`) and by `tdisk parity_status <tdisk>`.
+ - Capacity: a stripe doesn't have to use all disks, the stripes have between
+   P + 1 and `width` blocks. With S stripes every disk has at most
+   `min(blocks of disk d, S)` blocks in them, so the capacity for data is
+   `min(sum(min(blocks of disk d, S)), width * S) - P * S` for the best S
+   (as long as every stripe gets P + 1 blocks). Example with P = 1:
+   2 x 1 GB + 100 MB give 1.1 GB (100 MB of stripes over all three disks,
+   900 MB over two). With P = 1 every block of the largest disk needs its own
+   stripe, so the parity needs at least as much space as the data on the
+   largest disk (like the parity disk of unraid). The cache reserve stays free
+   on top. Optionally a headroom can be kept (`parity_headroom` in percent,
+   default 0). The size is shown when the devices are added (`dmesg`) and by
+   `tdisk parity_status <tdisk>`.
  - No data stays unprotected: a write of a sector which gets data for the first
-   time is only accepted if the free parity reserve is enough for all blocks
-   which wait for their parity (in the worst case P per block). Otherwise the
-   parity work is done right away; if that doesn't help, the write fails with
-   `ENOSPC`. With the headroom this doesn't happen (in the test even without
-   headroom only 25 of 7304 blocks were refused, at the very end).
- - Sectors which get data for the first time are spread over the disks
-   (`parity_spread`, default 1): the new data goes to the disk with the fewest
-   blocks waiting for their parity, so the stripes get `width - P` data
-   sectors. This replaces the initial optimization while the parity is used,
-   the optimizer moves hot data to the fast devices afterwards.
+   time is only accepted if the free sectors for the parity are enough for all
+   blocks which wait for their parity (in the worst case P per block). Free
+   sectors of the cache reserve count as well: if the parity reserve isn't
+   enough, the cache gets smaller (only when the tDisk is almost full). If the
+   sectors are not enough, the parity work is done right away; if that doesn't
+   help, the write fails with `ENOSPC`.
+ - New data goes to the cache of the fastest device first (initial
+   optimization), the same as without parity: until its parity is calculated it
+   is unprotected anyway, no matter where it is. New data which doesn't go to
+   the cache is spread over the disks (`parity_spread`, default 1): it goes to
+   the disk with the fewest blocks waiting for their parity, so the stripes get
+   `width - P` data sectors.
  - Background work in the worker thread: calculate the parity of dirty
    stripes, build stripes from pending sectors, move free parity reserve to the
    disks where it is needed (rebalancing), merge stripes with fewer data
@@ -109,7 +116,9 @@ so the parity can't be used to restore data yet.
    longer for their parity, `parity_batch` stripes are also processed between
    two requests while the tDisk is busy. `parity_batch` (default 16, eight times
    as much when idle). `parity_placement` (default 1): new parity sectors
-   prefer slow disks. `parity_headroom` and `parity_spread`: see above.
+   prefer slow disks; the optimizer treats parity sectors as cold, so they move
+   to the slow disks also if they were taken from the cache.
+   `parity_headroom` and `parity_spread`: see above.
  - `tdisk parity_status <tdisk>` shows the stripes, pending blocks, dirty
    groups, the calculated stripes and whether work is pending.
  - The generation of the metadata grows with every assembly. If the devices

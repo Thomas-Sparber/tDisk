@@ -227,28 +227,51 @@ static inline uint64_t td_par_max_stripes(const uint64_t *c, unsigned int n, uns
 	}
 	return lo;
 }
+/** Sum over all disks of min(c_d, s): the blocks which S stripes can use at most (one per disk and stripe) **/
+static inline uint64_t td_par_cap_sum(const uint64_t *c, unsigned int n, uint64_t s)
+{
+	uint64_t sum = 0;
+	unsigned int d;
+	for(d = 0; d < n; ++d)sum += c[d] < s ? c[d] : s;
+	return sum;
+}
+/** Data blocks of S stripes with P parity blocks each and at most max_width blocks per stripe **/
+static inline uint64_t td_par_cap_data(const uint64_t *c, unsigned int n, unsigned int parity, unsigned int max_width, uint64_t s)
+{
+	uint64_t blocks = td_par_cap_sum(c, n, s);
+	if(blocks > (uint64_t)max_width * s)blocks = (uint64_t)max_width * s;
+	return blocks - (uint64_t)parity * s;
+}
 /**
   * Returns the amount of blocks which can be used for data with the given
-  * parity count P and a maximum stripe width max_width. The width is the
-  * one with the highest capacity (stored in *width_out if not NULL), it
-  * is at least P + 1.
+  * parity count P and a maximum stripe width max_width. The stripes may
+  * have different widths (between P + 1 and max_width), e.g. 2 x 1 GB +
+  * 100 MB: 100 MB of stripes over all three disks, 900 MB over two.
+  * With S stripes every disk has at most min(c_d, S) blocks in them, so
+  * the data capacity is min(sum(min(c_d, S)), max_width * S) - P * S as
+  * long as every stripe gets P + 1 blocks: sum(min(c_d, S)) >= (P+1) * S.
+  * This is reachable: the blocks of every disk are distributed round robin
+  * over the stripes, no stripe gets two blocks of a disk because no disk
+  * has more than S blocks. The capacity is concave in S, so its maximum is
+  * found by binary search. The amount of stripes is stored in *stripes_out.
  **/
-static inline uint64_t td_par_usable(const uint64_t *c, unsigned int n, unsigned int parity, unsigned int max_width, unsigned int *width_out)
+static inline uint64_t td_par_usable(const uint64_t *c, unsigned int n, unsigned int parity, unsigned int max_width, uint64_t *stripes_out)
 {
-	uint64_t best = 0;
-	unsigned int best_w = 0, w;
+	uint64_t lo = 0, hi;
 	if(max_width > n)max_width = n;
-	for(w = parity + 1; w <= max_width; ++w)
+	if(stripes_out)*stripes_out = 0;
+	if(max_width <= parity)return 0;
+	//The largest amount of stripes which can have P + 1 blocks each
+	hi = td_par_max_stripes(c, n, parity + 1);
+	//The largest S at which adding a stripe still increases the capacity
+	while(lo < hi)
 	{
-		uint64_t usable = td_par_max_stripes(c, n, w) * (w - parity);
-		if(usable > best)
-		{
-			best = usable;
-			best_w = w;
-		}
+		uint64_t mid = lo + (hi - lo) / 2;
+		if(td_par_cap_data(c, n, parity, max_width, mid + 1) > td_par_cap_data(c, n, parity, max_width, mid))lo = mid + 1;
+		else hi = mid;
 	}
-	if(width_out)*width_out = best_w;
-	return best;
+	if(stripes_out)*stripes_out = lo;
+	return td_par_cap_data(c, n, parity, max_width, lo);
 }
 
 /* ---------------------------------------------------------------------
@@ -552,9 +575,10 @@ static inline void td_par_m_set(struct td_par_member *m, uint64_t logical)
 }
 struct td_par_disk
 {
-	/** Pending sectors and free reserve sectors whose block is on this disk **/
+	/** Pending sectors, free sectors of the parity reserve and free sectors of the cache reserve whose block is on this disk **/
 	uint64_t pending;
 	uint64_t free;
+	uint64_t cfree;
 	/** Search positions: no pending / free reserve sector of this disk before them **/
 	uint64_t cur_pending;
 	uint64_t cur_free;
@@ -571,7 +595,10 @@ struct td_par_disk
   * The parity state. The logical sectors are split into:
   *  - [0, size_blocks): visible sectors. They are protected once they
   *    contain data (PENDING, then DATA)
-  *  - [size_blocks, reserve_start): cache reserve, never used by the parity
+  *  - [size_blocks, reserve_start): cache reserve. Its FREE sectors only
+  *    become PARITY sectors if there is no free sector of the parity
+  *    reserve (on the disks which are possible for a stripe), the cache gets
+  *    smaller then
   *  - [reserve_start, nsectors): reserve for the parity. FREE sectors of
   *    this range become PARITY sectors
   * Where a sector is stored (disk) is taken from the sector index idx. The
@@ -636,6 +663,27 @@ static inline bool td_par_is_reserve(const struct td_par_ctx *c, uint64_t logica
 {
 	return logical >= c->reserve_start && logical < c->nsectors;
 }
+static inline bool td_par_is_cache(const struct td_par_ctx *c, uint64_t logical)
+{
+	return logical >= c->size_blocks && logical < c->reserve_start;
+}
+/** A free hidden sector (cache or parity reserve) of the disk is counted as free / not free anymore **/
+static inline void td_par_count_free(struct td_par_ctx *c, uint64_t logical, unsigned int disk, int delta)
+{
+	struct td_par_disk *dk;
+	if(!disk)return;
+	dk = &c->disk[disk - 1];
+	if(td_par_is_reserve(c, logical))
+	{
+		dk->free = (uint64_t)((int64_t)dk->free + delta);
+		if(delta > 0 && logical < dk->cur_free)dk->cur_free = logical;
+	}
+	else if(td_par_is_cache(c, logical))
+	{
+		dk->cfree = (uint64_t)((int64_t)dk->cfree + delta);
+		if(delta > 0 && logical < dk->cur_cache)dk->cur_cache = logical;
+	}
+}
 /** Returns the state of the logical sector (TD_LS_FREE beyond the end) **/
 static inline uint8_t td_par_state(const struct td_par_ctx *c, uint64_t logical)
 {
@@ -655,6 +703,7 @@ static inline void td_par_init(struct td_par_ctx *c)
 		struct td_par_disk *dk = &c->disk[d];
 		dk->pending = 0;
 		dk->free = 0;
+		dk->cfree = 0;
 		dk->cur_pending = 0;
 		dk->cur_free = c->reserve_start;
 		dk->cur_empty = 0;
@@ -671,7 +720,11 @@ static inline void td_par_init(struct td_par_ctx *c)
 		c->map[l].stripe = 0;
 		c->map[l].slot = TD_LS_FREE;
 		d2 = td_par_ldisk(c, l);
-		if(d2 && l >= c->reserve_start)c->disk[d2 - 1].free++;
+		if(d2 && l >= c->size_blocks)
+		{
+			if(l >= c->reserve_start)c->disk[d2 - 1].free++;
+			else c->disk[d2 - 1].cfree++;
+		}
 	}
 	memset(c->used, 0, c->max_stripes);
 	memset(c->members, 0, sizeof(struct td_par_member) * c->width * (size_t)c->max_stripes);
@@ -700,19 +753,14 @@ static inline void td_par_set_free(struct td_par_ctx *c, uint64_t logical)
 	if(c->map[logical].slot == TD_LS_PENDING && d)c->disk[d - 1].pending--;
 	c->map[logical].slot = TD_LS_FREE;
 	c->map[logical].stripe = 0;
-	if(d && td_par_is_reserve(c, logical))
-	{
-		struct td_par_disk *dk = &c->disk[d - 1];
-		dk->free++;
-		if(logical < dk->cur_free)dk->cur_free = logical;
-	}
+	td_par_count_free(c, logical, d, 1);
 	if(d && logical < c->size_blocks && logical < c->disk[d - 1].cur_empty)c->disk[d - 1].cur_empty = logical;
 }
-/** A FREE reserve sector becomes a parity sector **/
+/** A FREE hidden sector (parity reserve or cache) becomes a parity sector **/
 static inline void td_par_take_free(struct td_par_ctx *c, uint64_t logical, uint32_t stripe, uint8_t slot)
 {
 	unsigned int d = td_par_ldisk(c, logical);
-	if(d && c->map[logical].slot == TD_LS_FREE && td_par_is_reserve(c, logical))c->disk[d - 1].free--;
+	if(c->map[logical].slot == TD_LS_FREE)td_par_count_free(c, logical, d, -1);
 	c->map[logical].slot = slot;
 	c->map[logical].stripe = stripe;
 }
@@ -739,12 +787,7 @@ static inline void td_par_release(struct td_par_ctx *c, uint32_t s, bool keep_da
 			c->map[l].slot = TD_LS_FREE;
 			c->map[l].stripe = 0;
 			if(i < k && keep_data)td_par_mark_pending(c, l);
-			else if(d && td_par_is_reserve(c, l))
-			{
-				struct td_par_disk *dk = &c->disk[d - 1];
-				dk->free++;
-				if(l < dk->cur_free)dk->cur_free = l;
-			}
+			else td_par_count_free(c, l, d, 1);
 		}
 		td_par_m_set(m, TD_PAR_NO_SECTOR);
 	}
@@ -804,22 +847,14 @@ static inline void td_par_disk_changed(struct td_par_ctx *c, uint64_t logical, u
 			if(logical < c->disk[new_disk - 1].cur_pending)c->disk[new_disk - 1].cur_pending = logical;
 		}
 	}
-	else if(slot == TD_LS_FREE && td_par_is_reserve(c, logical))
+	else if(slot == TD_LS_FREE && logical >= c->size_blocks)
 	{
-		if(old_disk)c->disk[old_disk - 1].free--;
-		if(new_disk)
-		{
-			c->disk[new_disk - 1].free++;
-			if(logical < c->disk[new_disk - 1].cur_free)c->disk[new_disk - 1].cur_free = logical;
-		}
+		td_par_count_free(c, logical, old_disk, -1);
+		td_par_count_free(c, logical, new_disk, 1);
 	}
-	else if(slot == TD_LS_FREE && logical < c->size_blocks && new_disk)
+	else if(slot == TD_LS_FREE && new_disk)
 	{
 		if(logical < c->disk[new_disk - 1].cur_empty)c->disk[new_disk - 1].cur_empty = logical;
-	}
-	else if(slot == TD_LS_FREE && logical < c->reserve_start && new_disk)
-	{
-		if(logical < c->disk[new_disk - 1].cur_cache)c->disk[new_disk - 1].cur_cache = logical;
 	}
 }
 /** Returns true if a stripe uses the disk (data or parity) **/
@@ -882,24 +917,20 @@ static inline unsigned int td_par_select(const uint64_t *score, const bool *cand
 	return cnt;
 }
 /**
-  * Builds one new stripe from pending sectors and free reserve sectors
-  * (parity). Takes up to K pending sectors of the disks with the most
-  * pending sectors and P free reserve sectors on other disks, preferring
-  * disks with many of them (weighted by td_par_disk.weight). If there are
-  * not enough disks for the parity the stripe gets fewer data blocks.
-  * Returns the number of the new stripe (it is dirty: the parity needs to
-  * be calculated) or TD_PAR_NO_STRIPE if no stripe is possible.
+  * Chooses the disks of a new stripe: up to K disks with pending sectors
+  * (the ones with the most) and P other disks for the parity, preferring
+  * disks with many free sectors (weighted by td_par_disk.weight). With
+  * use_cache the free sectors of the cache reserve count as well. If there
+  * are not enough disks for the parity the stripe gets fewer data sectors.
+  * Returns false if no stripe is possible.
  **/
-static inline uint32_t td_par_alloc_stripe(struct td_par_ctx *c)
+static inline bool td_par_alloc_select(struct td_par_ctx *c, bool use_cache, unsigned int *dsel, unsigned int *nd_out, unsigned int *psel)
 {
 	uint64_t *pscore = c->pscore;
 	uint64_t *fscore = c->fscore;
 	bool *pcand = c->pcand;
 	bool *fcand = c->fcand;
-	unsigned int dsel[TD_PAR_MAX_WIDTH], psel[TD_PAR_MAX_PARITY];
 	unsigned int d, i, m, k = td_par_k(c), nd = 0, np = 0, npend = 0;
-	uint32_t s;
-	if(c->used_stripes >= c->max_stripes)return TD_PAR_NO_STRIPE;
 	for(d = 0; d < c->ndisks; ++d)
 	{
 		const struct td_par_disk *dk = &c->disk[d];
@@ -907,7 +938,7 @@ static inline uint32_t td_par_alloc_stripe(struct td_par_ctx *c)
 		pcand[d] = dk->usable && dk->pending > 0;
 		if(pcand[d])npend++;
 	}
-	if(!npend)return TD_PAR_NO_STRIPE;
+	if(!npend)return false;
 	m = npend < k ? npend : k;
 	for(; m >= 1; --m)
 	{
@@ -915,8 +946,9 @@ static inline uint32_t td_par_alloc_stripe(struct td_par_ctx *c)
 		for(d = 0; d < c->ndisks; ++d)
 		{
 			const struct td_par_disk *dk = &c->disk[d];
-			fscore[d] = dk->free * dk->weight;
-			fcand[d] = dk->usable && dk->free > 0;
+			uint64_t f = dk->free + (use_cache ? dk->cfree : 0);
+			fscore[d] = f * dk->weight;
+			fcand[d] = dk->usable && f > 0;
 		}
 		for(i = 0; i < nd; ++i)fcand[dsel[i]] = false;
 		np = td_par_select(fscore, fcand, c->ndisks, c->parity, psel);
@@ -928,7 +960,7 @@ static inline uint32_t td_par_alloc_stripe(struct td_par_ctx *c)
 			for(x = 0; x < c->ndisks; ++x)
 			{
 				if(!pcand[x])continue;
-				for(d = 0; d < c->ndisks; ++d)fcand[d] = c->disk[d].usable && c->disk[d].free > 0;
+				for(d = 0; d < c->ndisks; ++d)fcand[d] = c->disk[d].usable && c->disk[d].free + (use_cache ? c->disk[d].cfree : 0) > 0;
 				fcand[x] = false;
 				np = td_par_select(fscore, fcand, c->ndisks, c->parity, psel);
 				if(np == c->parity)
@@ -941,7 +973,23 @@ static inline uint32_t td_par_alloc_stripe(struct td_par_ctx *c)
 			if(np == c->parity)break;
 		}
 	}
-	if(m < 1 || np != c->parity)return TD_PAR_NO_STRIPE;
+	*nd_out = nd;
+	return m >= 1 && np == c->parity;
+}
+/**
+  * Builds one new stripe from pending sectors and free sectors of the
+  * parity reserve (if that is not possible also of the cache reserve, see
+  * td_par_alloc_select). Returns the number of the new stripe (it is
+  * dirty: the parity needs to be calculated) or TD_PAR_NO_STRIPE if no
+  * stripe is possible.
+ **/
+static inline uint32_t td_par_alloc_stripe(struct td_par_ctx *c)
+{
+	unsigned int dsel[TD_PAR_MAX_WIDTH], psel[TD_PAR_MAX_PARITY];
+	unsigned int i, k = td_par_k(c), nd = 0;
+	uint32_t s;
+	if(c->used_stripes >= c->max_stripes)return TD_PAR_NO_STRIPE;
+	if(!td_par_alloc_select(c, false, dsel, &nd, psel) && !td_par_alloc_select(c, true, dsel, &nd, psel))return TD_PAR_NO_STRIPE;
 	//Find a free stripe number
 	s = c->cur_stripe;
 	while(s < c->max_stripes && c->used[s])s++;
@@ -957,10 +1005,12 @@ static inline uint32_t td_par_alloc_stripe(struct td_par_ctx *c)
 		td_par_m_set(td_par_member_at(c, s, i), l);
 		td_par_take_pending(c, l, s, (uint8_t)i);
 	}
-	for(i = 0; i < np; ++i)
+	for(i = 0; i < c->parity; ++i)
 	{
 		struct td_par_disk *dk = &c->disk[psel[i]];
-		uint64_t l = td_par_find(c, psel[i] + 1, TD_LS_FREE, &dk->cur_free, c->reserve_start, c->nsectors);
+		uint64_t l = TD_PAR_NO_SECTOR;
+		if(dk->free)l = td_par_find(c, psel[i] + 1, TD_LS_FREE, &dk->cur_free, c->reserve_start, c->nsectors);
+		if(l == TD_PAR_NO_SECTOR)l = td_par_find(c, psel[i] + 1, TD_LS_FREE, &dk->cur_cache, c->size_blocks, c->reserve_start);
 		td_par_m_set(td_par_member_at(c, s, k + i), l);
 		td_par_take_free(c, l, s, (uint8_t)(TD_LS_PARITY_BASE + i));
 	}
@@ -977,12 +1027,13 @@ static inline uint64_t td_par_pending_total(const struct td_par_ctx *c)
 	for(d = 0; d < c->ndisks; ++d)n += c->disk[d].pending;
 	return n;
 }
+/** Free sectors which can become parity sectors: the parity reserve and the cache reserve **/
 static inline uint64_t td_par_free_total(const struct td_par_ctx *c)
 {
 	unsigned int d;
 	uint64_t n = 0;
 	for(d = 0; d < c->ndisks; ++d)
-		if(c->disk[d].usable)n += c->disk[d].free;
+		if(c->disk[d].usable)n += c->disk[d].free + c->disk[d].cfree;
 	return n;
 }
 /**
@@ -1061,8 +1112,8 @@ static inline uint64_t td_par_spread_pick(struct td_par_ctx *c, uint64_t logical
 }
 /**
   * Rebalancing of the parity reserve: if no stripe can be built because
-  * the pending sectors are on disks where the free reserve sectors are,
-  * a free reserve sector r is moved to a disk which has none: the caller
+  * the pending sectors are on disks where the free sectors (parity reserve
+  * or cache) are, a free sector r is moved to a disk which has none: the caller
   * exchanges the blocks of r and x (x is a sector without data on that
   * disk or, if there is none, a pending sector whose data is copied).
   * Returns false if no such move helps (or is possible).
@@ -1078,31 +1129,35 @@ static inline bool td_par_rebalance_pick(struct td_par_ctx *c, uint64_t *x_out, 
 		if(c->disk[d - 1].usable && c->disk[d - 1].pending && (!dp || c->disk[d - 1].pending > c->disk[dp - 1].pending))dp = d;
 	if(!dp)return false;
 	for(d = 1; d <= c->ndisks; ++d)
-		if(d != dp && c->disk[d - 1].usable && c->disk[d - 1].free)others++;
+		if(d != dp && c->disk[d - 1].usable && c->disk[d - 1].free + c->disk[d - 1].cfree)others++;
 	if(others >= c->parity)return false;	//a stripe is possible, nothing to do
-	//A disk gives a free reserve sector: dp itself (its reserve can't be used for its
-	//pending sectors) or a disk which still has free reserve afterwards. Otherwise the
-	//amount of disks with free reserve doesn't grow and nothing is won
-	if(c->disk[dp - 1].free)dr = dp;
+	//A disk gives a free sector (parity reserve or cache): dp itself (its free sectors
+	//can't be used for its pending sectors) or a disk which still has free sectors
+	//afterwards. Otherwise the amount of disks with free sectors doesn't grow
+	if(c->disk[dp - 1].free + c->disk[dp - 1].cfree)dr = dp;
 	else
 		for(d = 1; d <= c->ndisks; ++d)
-			if(c->disk[d - 1].usable && c->disk[d - 1].free >= 2 && (!dr || c->disk[d - 1].free > c->disk[dr - 1].free))dr = d;
+		{
+			uint64_t f = c->disk[d - 1].free + c->disk[d - 1].cfree;
+			if(c->disk[d - 1].usable && f >= 2 && (!dr || f > c->disk[dr - 1].free + c->disk[dr - 1].cfree))dr = d;
+		}
 	if(!dr)return false;
 	//A disk other than dp which has no free reserve: a sector without data first, a pending sector otherwise
 	for(y = 1; y <= c->ndisks && x == TD_PAR_NO_SECTOR; ++y)
 	{
-		if(y == dp || y == dr || !c->disk[y - 1].usable || c->disk[y - 1].free)continue;
+		if(y == dp || y == dr || !c->disk[y - 1].usable || c->disk[y - 1].free + c->disk[y - 1].cfree)continue;
 		x = td_par_find_free_any(c, y);
 	}
 	for(y = 1; y <= c->ndisks && x == TD_PAR_NO_SECTOR; ++y)
 	{
 		uint64_t cur = 0;
-		if(y == dp || y == dr || !c->disk[y - 1].usable || c->disk[y - 1].free)continue;
+		if(y == dp || y == dr || !c->disk[y - 1].usable || c->disk[y - 1].free + c->disk[y - 1].cfree)continue;
 		x = td_par_find(c, y, TD_LS_PENDING, &cur, 0, c->size_blocks);
 	}
 	if(x == TD_PAR_NO_SECTOR)return false;
 	dk = &c->disk[dr - 1];
 	l = td_par_find(c, dr, TD_LS_FREE, &dk->cur_free, c->reserve_start, c->nsectors);
+	if(l == TD_PAR_NO_SECTOR)l = td_par_find(c, dr, TD_LS_FREE, &dk->cur_cache, c->size_blocks, c->reserve_start);
 	if(l == TD_PAR_NO_SECTOR)return false;
 	*x_out = x;
 	*r_out = l;
@@ -1325,7 +1380,7 @@ static inline int td_par_chunk_unpack(struct td_par_member *members, uint32_t ma
   * c->used is not. The table is checked:
   *  - data members must be visible sectors which are PENDING (they contain
   *    data and are not part of another stripe)
-  *  - parity members must be FREE sectors of the parity reserve
+  *  - parity members must be FREE hidden sectors (parity or cache reserve)
   *  - all members must be on different disks
   * Invalid members are removed. A stripe which lost a member is dirty: its
   * number is set in dirty (if not NULL), its parity is recalculated.
@@ -1352,7 +1407,7 @@ static inline unsigned int td_par_attach(struct td_par_ctx *c, struct td_par_bit
 			d = td_par_ldisk(c, l);
 			ok = d != 0;
 			if(ok && i < k)ok = l < c->size_blocks && c->map[l].slot == TD_LS_PENDING;
-			if(ok && i >= k)ok = td_par_is_reserve(c, l) && c->map[l].slot == TD_LS_FREE;
+			if(ok && i >= k)ok = l >= c->size_blocks && c->map[l].slot == TD_LS_FREE;
 			for(j = 0; ok && j < i; ++j)
 				if(td_par_member_disk(c, s, j) == d)ok = false;
 			if(!ok)
@@ -1398,7 +1453,7 @@ static inline unsigned int td_par_attach(struct td_par_ctx *c, struct td_par_bit
   *  2 two members of a stripe on the same disk
   *  3 member is not marked in the state map (state, stripe or slot differs)
   *  4 stripe without data or with a wrong amount of parity sectors, data
-  *    member not visible, parity member not in the reserve
+  *    member not visible, parity member not hidden
   *  5 state map entry DATA/PARITY not referenced by its stripe, or a
   *    pending sector which is not visible
   *  6 counters free / pending are wrong
@@ -1409,7 +1464,7 @@ static inline int td_par_check(const struct td_par_ctx *c)
 	uint32_t s, used = 0;
 	uint64_t l;
 	unsigned int d, i, k = td_par_k(c);
-	uint64_t pend[TD_PAR_MAX_DISKS], fr[TD_PAR_MAX_DISKS];
+	uint64_t pend[TD_PAR_MAX_DISKS], fr[TD_PAR_MAX_DISKS], cf[TD_PAR_MAX_DISKS];
 	for(s = 0; s < c->max_stripes; ++s)
 	{
 		unsigned int ndata = 0, npar = 0;
@@ -1443,14 +1498,14 @@ static inline int td_par_check(const struct td_par_ctx *c)
 			else
 			{
 				if(c->map[m].slot != TD_LS_PARITY_BASE + (i - k))return 3;
-				if(!td_par_is_reserve(c, m))return 4;
+				if(m < c->size_blocks)return 4;
 				npar++;
 			}
 		}
 		if(!ndata || npar != c->parity)return 4;
 	}
 	if(used != c->used_stripes)return 7;
-	for(d = 0; d < c->ndisks; ++d)pend[d] = fr[d] = 0;
+	for(d = 0; d < c->ndisks; ++d)pend[d] = fr[d] = cf[d] = 0;
 	for(l = 0; l < c->nsectors; ++l)
 	{
 		uint8_t slot = c->map[l].slot;
@@ -1463,6 +1518,7 @@ static inline int td_par_check(const struct td_par_ctx *c)
 		else if(slot == TD_LS_FREE)
 		{
 			if(dl && td_par_is_reserve(c, l))fr[dl - 1]++;
+			if(dl && td_par_is_cache(c, l))cf[dl - 1]++;
 		}
 		else if(td_ls_is_member(slot))
 		{
@@ -1473,7 +1529,7 @@ static inline int td_par_check(const struct td_par_ctx *c)
 		else return 5;
 	}
 	for(d = 0; d < c->ndisks; ++d)
-		if(pend[d] != c->disk[d].pending || fr[d] != c->disk[d].free)return 6;
+		if(pend[d] != c->disk[d].pending || fr[d] != c->disk[d].free || cf[d] != c->disk[d].cfree)return 6;
 	return 0;
 }
 #endif //TDISK_PARITY_H

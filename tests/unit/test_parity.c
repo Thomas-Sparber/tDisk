@@ -39,11 +39,71 @@ static uint64_t bf_max_stripes(const uint64_t *c, unsigned int n, unsigned int w
 	while(bf_place((unsigned int)s + 1, 0, n, w, cap))s++;
 	return s;
 }
+/** Brute force with stripes of different widths: the most data blocks with stripes of P+1..w blocks on different disks **/
+static uint64_t bf_mixed(unsigned int min_mask, unsigned int n, unsigned int parity, unsigned int w, uint64_t *cap)
+{
+	unsigned int mask, d;
+	uint64_t best = 0;
+	for(mask = min_mask; mask < (1u << n); ++mask)
+	{
+		unsigned int bits = (unsigned int)__builtin_popcount(mask);
+		uint64_t v;
+		int ok = 1;
+		if(bits < parity + 1 || bits > w)continue;
+		for(d = 0; d < n; ++d)
+			if((mask >> d & 1) && !cap[d])ok = 0;
+		if(!ok)continue;
+		for(d = 0; d < n; ++d)if(mask >> d & 1)cap[d]--;
+		v = bits - parity + bf_mixed(mask, n, parity, w, cap);
+		for(d = 0; d < n; ++d)if(mask >> d & 1)cap[d]++;
+		if(v > best)best = v;
+	}
+	return best;
+}
+static void test_capacity_mixed(void)
+{
+	unsigned int iter, d;
+	uint64_t c[8], s;
+	char msg[120];
+	srand(13);
+	for(iter = 0; iter < 300; ++iter)
+	{
+		unsigned int n = 2 + (unsigned int)rand() % 3, parity = 1 + (unsigned int)rand() % 2, w = parity + 1 + (unsigned int)rand() % 3;
+		uint64_t cap[8], expect, got;
+		if(w > n)w = n;
+		if(w <= parity)continue;
+		for(d = 0; d < n; ++d)cap[d] = c[d] = (uint64_t)rand() % 5;
+		expect = bf_mixed(0, n, parity, w, cap);
+		got = td_par_usable(c, n, parity, w, &s);
+		snprintf(msg, sizeof(msg), "mixed widths: capacity equals brute force (n=%u P=%u w=%u)", n, parity, w);
+		CHECK(expect == got, msg);
+	}
+	{
+		//2 x 1000 + 100 blocks, P=1: 100 stripes over all three disks, 900 over two
+		uint64_t e[3] = {1000, 1000, 100};
+		CHECK(td_par_usable(e, 3, 1, 3, &s) == 1100 && s == 1000, "1000/1000/100: 1100 blocks with mixed widths");
+		CHECK(td_par_usable(e, 3, 1, 2, &s) == 1050, "1000/1000/100 with width 2 only: 1050 blocks");
+	}
+	{
+		uint64_t e[4] = {8, 16, 32, 64};
+		CHECK(td_par_usable(e, 4, 1, 4, &s) == 56, "8/16/32/64, P=1: 56 blocks");
+		CHECK(td_par_usable(e, 4, 2, 4, &s) == 24, "8/16/32/64, P=2: 24 blocks");
+		CHECK(td_par_usable(e, 4, 1, 1, &s) == 0, "no width possible");
+	}
+	{
+		uint64_t e[4] = {4000, 4000, 4000, 8000};
+		CHECK(td_par_usable(e, 4, 1, 4, &s) == 12000, "4/4/4/8 TB, P=1: 12 TB");
+		CHECK(td_par_usable(e, 4, 1, 8, &s) == 12000, "the width is limited by the amount of disks");
+	}
+	{
+		uint64_t e[3] = {4000000000ull, 4000000000ull, 4000000000ull};
+		CHECK(td_par_usable(e, 3, 1, 3, &s) == 8000000000ull, "large capacities");
+	}
+}
 static void test_capacity(void)
 {
 	unsigned int iter, d;
 	uint64_t c[8];
-	unsigned int w_out;
 	srand(11);
 	for(iter = 0; iter < 400; ++iter)
 	{
@@ -63,7 +123,7 @@ static void test_capacity(void)
 		uint64_t e[3] = {100, 10, 10};
 		CHECK(td_par_max_stripes(e, 3, 3) == 10, "big + 2 small, width 3");
 		CHECK(td_par_max_stripes(e, 3, 2) == 20, "big + 2 small, width 2");
-		CHECK(td_par_usable(e, 3, 1, 3, &w_out) == 20, "usable with P=1");
+		CHECK(td_par_usable(e, 3, 1, 3, NULL) == 20, "usable with P=1");
 		CHECK(td_par_max_stripes(e, 3, 4) == 0, "width larger than the amount of disks");
 		CHECK(td_par_max_stripes(e, 3, 0) == 0, "width 0");
 	}
@@ -71,9 +131,9 @@ static void test_capacity(void)
 		uint64_t e[4] = {8, 16, 32, 64};
 		CHECK(td_par_max_stripes(e, 4, 4) == 8, "8/16/32/64, width 4");
 		CHECK(td_par_max_stripes(e, 4, 3) == 24, "8/16/32/64, width 3");
-		CHECK(td_par_usable(e, 4, 1, 4, &w_out) == 56 && w_out == 2, "8/16/32/64: P=1 best width");
-		CHECK(td_par_usable(e, 4, 2, 4, &w_out) == 24 && w_out == 3, "8/16/32/64: P=2");
-		CHECK(td_par_usable(e, 4, 1, 1, &w_out) == 0, "no width possible");
+		CHECK(td_par_usable(e, 4, 1, 4, NULL) == 56, "8/16/32/64: P=1");
+		CHECK(td_par_usable(e, 4, 2, 4, NULL) == 24, "8/16/32/64: P=2");
+		CHECK(td_par_usable(e, 4, 1, 1, NULL) == 0, "no width possible");
 	}
 	{
 		//Large numbers must not overflow
@@ -480,14 +540,14 @@ static void test_allocator_protects_all(void)
 		struct world w;
 		uint32_t blocks[8];
 		uint64_t cap[8], usable, total_blocks = 0, l;
-		unsigned int n = 3 + (unsigned int)rand() % 5, d, parity = 1 + (unsigned int)rand() % 2, width;
+		unsigned int n = 3 + (unsigned int)rand() % 5, d, parity = 1 + (unsigned int)rand() % 2, width = n < 5 ? n : 5;
 		for(d = 0; d < n; ++d)
 		{
 			blocks[d] = 16 + (uint32_t)rand() % 112;
 			cap[d] = blocks[d];
 			total_blocks += blocks[d];
 		}
-		usable = td_par_usable(cap, n, parity, 5, &width);
+		usable = td_par_usable(cap, n, parity, width, NULL);
 		if(!usable)continue;
 		world_init(&w, n, blocks, parity, width, (unsigned int)(usable * 90 / total_blocks), 0, 1);
 		for(l = 0; l < w.c.size_blocks; ++l)td_par_mark_pending(&w.c, l);
@@ -825,6 +885,42 @@ static void test_allocator_limits(void)
 	CHECK(td_par_alloc_stripe(&w.c) == TD_PAR_NO_STRIPE && world_pending(&w) == 1, "no parity reserve: no stripe");
 	world_free(&w);
 }
+/** When the parity reserve is used up, free sectors of the cache reserve become parity sectors **/
+static void test_cache_as_parity(void)
+{
+	struct world w;
+	uint32_t blocks[3] = {20, 20, 20};
+	uint64_t l, cfree_before = 0, cfree_after = 0;
+	uint32_t s, n = 0;
+	unsigned int d;
+	//visible 0..23 (disk 1 and 2), cache 24..41 (disk 2 and 3), parity reserve 42..59 (disk 3)
+	world_init(&w, 3, blocks, 1, 3, 40, 30, 0);
+	for(d = 0; d < 3; ++d)cfree_before += w.c.disk[d].cfree;
+	CHECK(cfree_before == 18 && w.c.disk[2].free == 18, "18 cache sectors and 18 reserve sectors");
+	for(l = 0; l < 20; ++l)td_par_mark_pending(&w.c, l);
+	while((s = td_par_alloc_stripe(&w.c)) != TD_PAR_NO_STRIPE)n++;
+	for(d = 0; d < 3; ++d)cfree_after += w.c.disk[d].cfree;
+	CHECK(n == 20 && world_pending(&w) == 0, "all 20 sectors on disk 1 are protected");
+	CHECK(w.c.disk[2].free == 0 && cfree_after == cfree_before - 2, "the reserve is used first, then 2 cache sectors");
+	CHECK(td_par_check(&w.c) == 0, "check with parity in the cache");
+	//the parity reserve is preferred as long as there is some
+	td_par_discard(&w.c, 0);
+	CHECK(td_par_check(&w.c) == 0, "check after releasing a stripe");
+	{
+		uint64_t c2 = 0;
+		for(d = 0; d < 3; ++d)c2 += w.c.disk[d].cfree;
+		CHECK(c2 + w.c.disk[2].free == cfree_after + 1, "the parity sector of the released stripe is free again");
+	}
+	//moving a free cache sector keeps the counters right
+	{
+		uint64_t c = 30;
+		CHECK(td_par_state(&w.c, c) == TD_LS_FREE && td_par_is_cache(&w.c, c), "sector 30 is a free cache sector");
+		world_swap(&w, c, 41);
+		CHECK(td_par_check(&w.c) == 0, "counters after moving a cache sector");
+	}
+	CHECK(td_par_admit(&w.c, 1), "the free cache sectors count for the admission");
+	world_free(&w);
+}
 static void test_xor(void)
 {
 	uint64_t a[8], b[8], c[8];
@@ -962,14 +1058,14 @@ static void test_placement(void)
 		{
 			struct world w;
 			uint64_t cap[6], total = 0, usable, refused, left;
-			unsigned int d, wd, visible;
+			unsigned int d, wd = cfg[i].width, visible;
 			char msg[160];
 			for(d = 0; d < cfg[i].n; ++d)
 			{
 				cap[d] = cfg[i].blocks[d] - cfg[i].blocks[d] / 10;	//10% cache reserve
 				total += cfg[i].blocks[d];
 			}
-			usable = td_par_usable(cap, cfg[i].n, cfg[i].parity, cfg[i].width, &wd);
+			usable = td_par_usable(cap, cfg[i].n, cfg[i].parity, cfg[i].width, NULL);
 			//visible: usable minus 5% headroom
 			visible = (unsigned int)(usable * 95 / 100 * 100 / total);
 			world_init(&w, cfg[i].n, cfg[i].blocks, cfg[i].parity, wd, visible, 10, 0);
@@ -1021,6 +1117,7 @@ static void test_spread(void)
 int main(void)
 {
 	test_capacity();
+	test_capacity_mixed();
 	test_format();
 	test_chunks();
 	test_chunk_members();
@@ -1036,6 +1133,7 @@ int main(void)
 	test_discard();
 	test_allocator_limits();
 	test_xor();
+	test_cache_as_parity();
 	test_spread();
 	test_placement();
 	return unit_result("test_parity");

@@ -17,6 +17,7 @@
 
 static unsigned int hysteresis = 0;
 static bool (*opt_swap_ok)(const void *ctx, uint64_t a, uint64_t b) = NULL;
+static bool (*opt_cold)(const void *ctx, uint64_t logical) = NULL;
 
 struct sim
 {
@@ -85,6 +86,7 @@ static uint64_t sim_optimize(struct sim *s, uint64_t chunk, uint64_t max_rounds,
 		for(d = 0; d < s->devices; ++d)st->perf[d] = s->perf[d];
 		st->hysteresis = hysteresis;
 		st->swap_ok = opt_swap_ok;
+		st->cold = opt_cold;
 		td_opt_begin(st, dev, s->devices);
 		while(!td_opt_scan(st, s->indices, s->max_sectors, s->size_blocks, chunk));
 		rounds++;
@@ -402,6 +404,40 @@ static void test_swap_ok(void)
 	opt_swap_ok = NULL;
 	free(s.indices);
 }
+/** Cache sectors with an odd number are "parity sectors": cold, they must not be on the fastest device afterwards **/
+static uint64_t cold_size_blocks = 0;
+static bool cold_odd_cache(const void *ctx, uint64_t logical)
+{
+	(void)ctx;
+	return logical >= cold_size_blocks && (logical & 1);
+}
+static void test_cold(void)
+{
+	struct sim s;
+	uint64_t cap[2] = {300, 3000};
+	uint64_t perf[2] = {5, 500};
+	uint64_t i;
+	unsigned int cold_fast = 0, cache_fast = 0, cold_total = 0;
+	sim_init(&s, 2, cap, perf, 10, 17);
+	//no data was accessed: the cache sectors (even ones) go to the fast device, the cold ones don't
+	for(i = 0; i < s.max_sectors; ++i)s.indices[i].access = 0;
+	cold_size_blocks = s.size_blocks;
+	opt_cold = cold_odd_cache;
+	sim_optimize(&s, 100, 100000, NULL);
+	opt_cold = NULL;
+	for(i = s.size_blocks; i < s.max_sectors; ++i)
+	{
+		if(i & 1)
+		{
+			cold_total++;
+			if(s.indices[i].disk == 1)cold_fast++;
+		}
+		else if(s.indices[i].disk == 1)cache_fast++;
+	}
+	CHECK(cold_fast == 0 || cache_fast == (s.max_sectors - s.size_blocks + 1) / 2, "cold sectors make room for the cache on the fast device");
+	CHECK(cache_fast > 0, "the cache is on the fast device");
+	free(s.indices);
+}
 int main(void)
 {
 	uint64_t cap2[2] = {300, 3000};
@@ -430,5 +466,6 @@ int main(void)
 	test_stale_plan();
 	test_unmapped();
 	test_swap_ok();
+	test_cold();
 	return unit_result("test_optimizer");
 }

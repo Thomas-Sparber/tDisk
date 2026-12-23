@@ -139,6 +139,13 @@ struct td_opt_state
 	  * stay on different disks). Set by the caller
 	 **/
 	bool (*swap_ok)(const void *ctx, uint64_t a, uint64_t b);
+	/**
+	  * Optional: sectors for which cold returns true are treated like
+	  * sectors which were never accessed (e.g. parity sectors, they belong
+	  * on the slow devices). Set by the caller
+	 **/
+	bool (*cold)(const void *ctx, uint64_t logical);
+	/** Context of swap_ok and cold **/
 	const void *swap_ctx;
 	/**
 	  * Optional: logical sectors >= cache_end (and >= size_blocks) are no
@@ -184,12 +191,14 @@ static inline uint8_t td_opt_prio(const struct sector_index *s, uint64_t logical
 static inline uint8_t td_opt_key_st(const struct td_opt_state *st, const struct sector_index *s, uint64_t logical, uint64_t size_blocks)
 {
 	if(st->cache_end && logical >= size_blocks && logical >= st->cache_end)return 0;
+	if(st->cold && st->cold(st->swap_ctx, logical))return 0;
 	return td_opt_key(s, logical, size_blocks);
 }
 /** Priority of a sector, taking the reserved sectors into account (see cache_end) **/
 static inline uint8_t td_opt_prio_st(const struct td_opt_state *st, const struct sector_index *s, uint64_t logical, uint64_t size_blocks)
 {
 	if(st->cache_end && logical >= size_blocks && logical >= st->cache_end)return 0;
+	if(st->cold && st->cold(st->swap_ctx, logical))return 0;
 	return td_opt_prio(s, logical, size_blocks);
 }
 /**

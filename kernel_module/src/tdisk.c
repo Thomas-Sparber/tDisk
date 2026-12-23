@@ -36,6 +36,7 @@ static bool td_sector_is_empty(const struct tdisk *td, sector_t logical);
 #ifdef MOVE_SECTORS
 static void td_par_set_weights(struct tdisk *td);
 static bool td_par_swap_ok_cb(const void *ctx, uint64_t a, uint64_t b);
+static bool td_par_cold_cb(const void *ctx, uint64_t logical);
 #endif //MOVE_SECTORS
 
 static int TD_MAJOR = 0;
@@ -758,20 +759,22 @@ MODULE_PARM_DESC(parity_placement, "0 = parity on the disks with the most free s
 
 /**
   * Headroom in percent of the capacity with parity: the visible size of a
-  * new tDisk with parity is smaller by this, so the stripes can be built
-  * from the blocks where the data is (see td_par_apply_capacity). Used when
-  * a tDisk is created (the size is stored in the header).
+  * new tDisk with parity is smaller by this (see td_par_apply_capacity).
+  * It is 0 by default: the stripes are built from the blocks where the data
+  * is, if the parity reserve isn't enough for this the free sectors of the
+  * cache reserve are used for the parity (the cache gets smaller when the
+  * tDisk is almost full). Used when a tDisk is created (the size is stored
+  * in the header).
  **/
-static unsigned int td_parity_headroom = 5;
+static unsigned int td_parity_headroom = 0;
 module_param_named(parity_headroom, td_parity_headroom, uint, 0644);
-MODULE_PARM_DESC(parity_headroom, "Capacity reserved in percent so all data can be protected (default 5)");
+MODULE_PARM_DESC(parity_headroom, "Capacity reserved in percent (default 0, the cache is used if needed)");
 
 /**
   * New data is spread over the disks (1, default): a sector which gets
-  * data for the first time is stored on the disk with the fewest blocks
-  * waiting for their parity, so the stripes get K data blocks. This replaces
-  * the initial optimization while the parity is used, the optimizer moves
-  * hot data to the fast devices afterwards.
+  * data for the first time and doesn't go to the cache of the fastest
+  * device (initial optimization) is stored on the disk with the fewest
+  * blocks waiting for their parity, so the stripes get K data blocks.
  **/
 static unsigned int td_parity_spread = 1;
 module_param_named(parity_spread, td_parity_spread, uint, 0644);
@@ -1560,6 +1563,17 @@ static bool td_par_swap_ok_cb(const void *ctx, uint64_t a, uint64_t b)
 
 	return !td->par || td_par_swap_ok(td->par, a, b);
 }
+
+/**
+  * Used by the optimizer: parity sectors are cold (they belong on the slow
+  * disks), also if they are in the cache reserve
+ **/
+static bool td_par_cold_cb(const void *ctx, uint64_t logical)
+{
+	const struct tdisk *td = ctx;
+
+	return td->par && td_ls_is_parity(td_par_state(td->par, logical));
+}
 #endif //MOVE_SECTORS
 
 /** Changes whenever something happens which can help the admission of new data **/
@@ -1600,6 +1614,31 @@ static int td_par_admission(struct tdisk *td, u64 n_new)
 }
 
 /**
+  * Returns true if the disk is one of the fastest devices and there are
+  * slower ones (then it holds the cache which gets new data first)
+ **/
+static bool td_on_fastest_device(struct tdisk *td, tdisk_index disk)
+{
+	unsigned long long perf;
+	unsigned long long min = ULLONG_MAX;
+	unsigned long long max = 0;
+	tdisk_index i;
+
+	if(!disk || disk > td->internal_devices_count)return false;
+	perf = td_get_device_performance(&td->internal_devices[disk-1]);
+
+	for(i = 1; i <= td->internal_devices_count; ++i)
+	{
+		unsigned long long p = td_get_device_performance(&td->internal_devices[i-1]);
+
+		if(p < min)min = p;
+		if(p > max)max = p;
+	}
+
+	return perf == min && max > min;
+}
+
+/**
   * The blocks of two logical sectors which don't contain data are exchanged
   * (only the index changes, like the initial optimization does)
  **/
@@ -1621,8 +1660,8 @@ static void td_swap_empty_sectors(struct tdisk *td, sector_t a, sector_t b)
 
 /**
   * A request is about to write (or discard) logical sectors: sectors which
-  * get data for the first time are admitted (td_par_admission), spread over
-  * the disks and PENDING afterwards, the stripes of sectors which are
+  * get data for the first time are admitted (td_par_admission) and PENDING
+  * afterwards (where they are stored is decided by td_map_position), the stripes of sectors which are
   * members get dirty. The dirty bits are on the devices before anything is
   * written.
  **/
@@ -1658,16 +1697,7 @@ static int td_par_prepare_request(struct tdisk *td, struct request *rq)
 		u8 slot = td_par_state(td->par, sector);
 
 		if(td_ls_is_data(slot))td_par_mark_dirty(td, td->par->map[sector].stripe);
-		else if(slot == TD_LS_FREE && !discard)
-		{
-			if(READ_ONCE(td_parity_spread) && !SECTOR_USED(td->indices[sector].access))
-			{
-				u64 x = td_par_spread_pick(td->par, sector, 1);
-
-				if(x != TD_PAR_NO_SECTOR)td_swap_empty_sectors(td, sector, x);
-			}
-			if(td_par_mark_pending(td->par, sector))td_par_note_work(td);
-		}
+		else if(slot == TD_LS_FREE && !discard && td_par_mark_pending(td->par, sector))td_par_note_work(td);
 	}
 
 	return td_par_commit_bits(td);
@@ -1832,7 +1862,7 @@ static void td_par_apply_capacity(struct tdisk *td, bool limit)
 {
 	u64 *blocks;
 	unsigned int d;
-	unsigned int width = 0;
+	u64 stripes = 0;
 	u64 usable;
 	u64 target = 0;
 	u64 cache = 0;
@@ -1856,7 +1886,7 @@ static void td_par_apply_capacity(struct tdisk *td, bool limit)
 		cache += size - blocks[d];
 	}
 
-	usable = td_par_usable(blocks, td->internal_devices_count, td->par_parity, td->par_width, &width);
+	usable = td_par_usable(blocks, td->internal_devices_count, td->par_parity, td->par_width, &stripes);
 	kfree(blocks);
 	//The headroom (see parity_headroom)
 	usable -= div64_u64(usable * min(READ_ONCE(td_parity_headroom), 50u), 100);
@@ -1877,7 +1907,7 @@ static void td_par_apply_capacity(struct tdisk *td, bool limit)
 	td->cache_sectors = total_entries - target;
 	td->par_cache_end = td->size_blocks + cache;
 
-	printk(KERN_INFO "tDisk: parity P=%u, stripe width %u (best %u): %llu blocks usable for data\n", td->par_parity, td->par_width, width, td->size_blocks);
+	printk(KERN_INFO "tDisk: parity P=%u, stripes of at most %u blocks (about %llu stripes): %llu blocks usable for data\n", td->par_parity, td->par_width, stripes, td->size_blocks);
 }
 
 /**
@@ -2270,8 +2300,7 @@ static struct td_internal_device* td_map_position(struct tdisk *td, loff_t pos_b
 	}
 
 #ifdef USE_INITIAL_OPTIMIZATION
-	//With parity the new data was spread over the disks already (td_par_prepare_request)
-	if(!SECTOR_USED(physical_sector.access) && !td->par)
+	if(!SECTOR_USED(physical_sector.access))
 	{
 		//If the sector is not yet used we can try to find a
 		//faster disk to gain some performance
@@ -2280,6 +2309,21 @@ static struct td_internal_device* td_map_position(struct tdisk *td, loff_t pos_b
 #else
 #pragma message "Initial optimization is disabled"
 #endif //USE_INITIAL_OPTIMIZATION
+
+	//Parity: new data which is not in the cache of the fastest device is spread
+	//over the disks, so the stripes get as many data sectors as possible
+	if(td->par && READ_ONCE(td_parity_spread) && !SECTOR_USED(physical_sector.access) &&
+		td_par_state(td->par, sector) == TD_LS_PENDING && !td_on_fastest_device(td, physical_sector.disk))
+	{
+		u64 x = td_par_spread_pick(td->par, sector, 1);
+
+		if(x != TD_PAR_NO_SECTOR)
+		{
+			td_swap_empty_sectors(td, sector, x);
+			physical_sector.disk = td->indices[sector].disk;
+			physical_sector.sector = td->indices[sector].sector;
+		}
+	}
 
 	if(physical_sector.disk == 0 || physical_sector.disk > td->internal_devices_count)
 	{
@@ -4336,6 +4380,7 @@ int tdisk_add(struct tdisk **t, struct tdisk_add_parameters *params)
 	td->opt = kzalloc(sizeof(struct td_opt_state), GFP_KERNEL);
 	if(!td->opt)goto out_free_disk;
 	td->opt->swap_ok = td_par_swap_ok_cb;
+	td->opt->cold = td_par_cold_cb;
 	td->opt->swap_ctx = td;
 #endif //MOVE_SECTORS
 

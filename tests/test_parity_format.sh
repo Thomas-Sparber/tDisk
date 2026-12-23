@@ -63,9 +63,12 @@ def max_stripes(c, w):
         if sum(min(x, mid) for x in c) >= w * mid: lo = mid
         else: hi = mid - 1
     return lo
+# stripes of different widths (P+1..width): the best amount of stripes S
+width = min(width, len(cap))
 best = 0
-for w in range(par + 1, min(width, len(cap)) + 1):
-    best = max(best, max_stripes(cap, w) * (w - par))
+if width > par:
+    for s in range(0, max_stripes(cap, par + 1) + 1):
+        best = max(best, min(sum(min(x, s) for x in cap), width * s) - par * s)
 # minus the headroom (module parameter parity_headroom)
 best -= best * int(open('/sys/module/tdisk/parameters/parity_headroom').read()) // 100
 print(min(sum(cap), best) if par else sum(cap), best)

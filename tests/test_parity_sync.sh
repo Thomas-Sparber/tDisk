@@ -165,6 +165,15 @@ DEV="$(new_pdisk 3 "$O1" "$O2" "$O3")" || fail "could not set up the tDisk for t
 OSIZE="$(blockdev --getsize64 "$DEV")"
 OLEN=$((OSIZE / 2 / 4096 * 4096))
 rand_file "$TD_TEST_DIR/ps-opt" "$OLEN"
+# new data goes to the cache of the fast devices first (initial optimization), also with parity
+SLOW_ID=""
+for i in 1 2 3; do [ "$(td_device_field "$DEV" "$i" path)" == "$O1" ] && SLOW_ID=$i; done
+dd if="$TD_TEST_DIR/ps-opt" of="$DEV" bs=4096 count=100 oflag=direct status=none
+ON_SLOW="$(td get_all_sector_indices "$DEV" | awk -v s="$SLOW_ID" '$1 == "logical_sector" { l = $3 } $1 == "disk" && l < 100 && $3 == s { n++ } END { print n + 0 }')"
+log "cache first: $ON_SLOW of 100 new sectors are on the slow device"
+[ "$ON_SLOW" -le 10 ]; assert_eq "0" "$?" "cache first: new data is written to the fast devices"
+assert_true "cache first: the parity work ends" wait_parity_idle "$DEV" 60
+assert_eq "0" "$(pfield "$DEV" pending_blocks)" "cache first: the new data is protected"
 put "$TD_TEST_DIR/ps-opt" "$DEV" 0
 # make a part of the data hot, so the optimizer moves it to the fast devices
 for i in 1 2 3 4 5 6; do dd if="$DEV" of=/dev/null bs=4096 count=$((OLEN / 4096 / 4)) skip=$((OLEN / 4096 / 2)) iflag=direct status=none; done
@@ -185,25 +194,42 @@ assert_eq "0" "$(vfield "$R" dirty)" "optimizer: no dirty bits"
 assert_eq "$((OLEN / 4096))" "$(vfield "$R" data_blocks)" "optimizer: every written block is protected"
 
 ########################################################## admission: nothing is accepted which can't be protected
-# Without headroom and without spreading the new data the parity reserve may not be enough at the end
+# A tDisk whose visible size is larger than the parity allows (the size in the headers is changed, so
+# there is no parity reserve and no cache): writes of new data must fail with ENOSPC when the free
+# sectors for the parity are used up, everything which was accepted must be protected.
 N1="$(make_file n1 16)"; N2="$(make_file n2 16)"; N3="$(make_file n3 16)"
-echo 0 > /sys/module/tdisk/parameters/parity_headroom
-echo 0 > /sys/module/tdisk/parameters/parity_spread
-on_cleanup "echo 5 > /sys/module/tdisk/parameters/parity_headroom; echo 1 > /sys/module/tdisk/parameters/parity_spread"
 DEV="$(new_pdisk 3 "$N1" "$N2" "$N3")" || fail "could not set up the tDisk for the admission test"
+NMAX="$(td get_max_sectors "$DEV" | tail -1)"
+td_remove "$DEV"; sleep 0.5
+# visible size = all sectors but 600 (some free sectors remain for the parity)
+for f in "$N1" "$N2" "$N3"; do
+	python3 - "$f" "$((NMAX - 600))" <<'EOF'
+import struct, sys, zlib
+f = open(sys.argv[1], 'r+b')
+h = bytearray(f.read(128))
+struct.pack_into('<Q', h, 90, int(sys.argv[2]))
+struct.pack_into('<I', h, 115, 0)
+struct.pack_into('<I', h, 115, (~zlib.crc32(bytes(h), 0xFFFFFFFF)) & 0xFFFFFFFF)
+f.seek(0)
+f.write(h)
+f.close()
+EOF
+done
+DEV="$(assemble_p "$N1" "$N2" "$N3")" || fail "re-assembling with the larger size failed"
 W="$(python3 "$FILL" write "$DEV" 4096 adm "$TD_TEST_DIR/adm-refused")"
 on_cleanup "rm -f '$TD_TEST_DIR/adm-refused'"
-log "admission without headroom and spreading: $W"
+log "admission with a too large visible size: $W"
+WRITTEN="$(echo "$W" | tr ' ' '\n' | awk -F= '$1 == "written" { print $2 }')"
 assert_eq "0" "$(echo "$W" | tr ' ' '\n' | awk -F= '$1 == "errors" { print $2 }')" "admission: writes fail only with ENOSPC"
+[ "$(echo "$W" | tr ' ' '\n' | awk -F= '$1 == "refused" { print $2 }')" -gt 0 ]; assert_eq "0" "$?" "admission: writes which can't be protected are refused"
+assert_true "admission: reported in dmesg" bash -c "dmesg | grep -q 'No space for the parity of new data'"
 assert_true "admission: the parity work ends" wait_parity_idle "$DEV" 120
 assert_eq "0" "$(pfield "$DEV" pending_blocks)" "admission: everything which was accepted is protected"
-assert_eq "ok=$(echo "$W" | tr ' ' '\n' | awk -F= '$1 == "written" { print $2 }') bad=0" "$(python3 "$FILL" verify "$DEV" 4096 adm "$TD_TEST_DIR/adm-refused")" "admission: the accepted data is readable"
+assert_eq "ok=$WRITTEN bad=0" "$(python3 "$FILL" verify "$DEV" 4096 adm "$TD_TEST_DIR/adm-refused")" "admission: the accepted data is readable"
 td_remove "$DEV"; sleep 0.5
-echo 5 > /sys/module/tdisk/parameters/parity_headroom
-echo 1 > /sys/module/tdisk/parameters/parity_spread
 R="$(verify "$N1" "$N2" "$N3")"; log "verify: $R"
 assert_eq "0" "$(vfield "$R" bad)" "admission: the parity is correct"
-assert_eq "$(echo "$W" | tr ' ' '\n' | awk -F= '$1 == "written" { print $2 }')" "$(vfield "$R" data_blocks)" "admission: every accepted block is protected"
+assert_eq "$WRITTEN" "$(vfield "$R" data_blocks)" "admission: every accepted block is protected"
 rm -f "$N1" "$N2" "$N3"
 
 assert_no_kernel_problems "parity sync"
